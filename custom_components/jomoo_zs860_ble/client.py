@@ -24,6 +24,15 @@ from homeassistant.components.bluetooth import (
 
 try:
     from homeassistant.components.bluetooth import (
+        BluetoothReachabilityIntent,
+        async_address_reachability_diagnostics,
+    )
+except ImportError:  # pragma: no cover - older Home Assistant versions
+    BluetoothReachabilityIntent = None
+    async_address_reachability_diagnostics = None
+
+try:
+    from homeassistant.components.bluetooth import (
         BluetoothScanningMode,
         async_process_advertisements,
     )
@@ -125,6 +134,31 @@ class JomooBleClient:
     def connected(self) -> bool:
         return self._client is not None and self._client.is_connected
 
+    @callback
+    def _reachability_diagnostics(self) -> str | None:
+        """返回 HA 对目标地址的蓝牙可达性诊断，旧版 HA 则跳过."""
+        if (
+            BluetoothReachabilityIntent is None
+            or async_address_reachability_diagnostics is None
+        ):
+            return None
+        try:
+            return async_address_reachability_diagnostics(
+                self.hass,
+                self.address,
+                BluetoothReachabilityIntent.CONNECTION,
+            )
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("读取 %s 蓝牙可达性诊断失败: %s", self.address, err)
+            return None
+
+    def _diagnostics_text(self) -> str:
+        """把 HA 可达性诊断拼接到用户可见的连接错误中."""
+        diagnostics = self._reachability_diagnostics()
+        if not diagnostics:
+            return ""
+        return f"；HA 蓝牙诊断：{diagnostics}"
+
     async def async_connect(self) -> None:
         """连接并订阅 FFE1 通知.
 
@@ -185,6 +219,7 @@ class JomooBleClient:
             if not candidates:
                 raise HomeAssistantError(
                     f"蓝牙范围内未找到 {self.address}，请确认 HA 蓝牙适配器或蓝牙代理可连接"
+                    f"{self._diagnostics_text()}"
                 )
 
         started = time.monotonic()
@@ -281,7 +316,8 @@ class JomooBleClient:
         )
         LOGGER.debug("连接 %s 失败详情: %r", self.address, last_err)
         raise HomeAssistantError(
-            f"连接马桶失败（{err_name}: {detail}；广播 {src_text}）"
+            f"连接马桶失败（{err_name}: {detail}；广播 {src_text}"
+            f"{self._diagnostics_text()}）"
         ) from last_err
 
     @callback
