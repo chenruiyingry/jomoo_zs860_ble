@@ -21,6 +21,17 @@ from homeassistant.components.bluetooth import (
     async_ble_device_from_address,
     async_discovered_service_info,
 )
+
+try:
+    from homeassistant.components.bluetooth import (
+        BluetoothScanningMode,
+        async_process_advertisements,
+    )
+    from homeassistant.components.bluetooth.match import BluetoothCallbackMatcher
+except ImportError:  # pragma: no cover - compatibility with older Home Assistant
+    BluetoothScanningMode = None
+    BluetoothCallbackMatcher = None
+    async_process_advertisements = None
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
@@ -57,6 +68,7 @@ CONNECT_MAX_SOURCES = 2
 START_NOTIFY_TIMEOUT = 3.0
 STALE_CONNECTION_CLEANUP_TIMEOUT = 1.0
 DISCONNECT_TIMEOUT = 5.0
+DISCOVERY_SCAN_DURATION = 10
 
 
 def _parse_hhmm(text: str) -> int:
@@ -84,6 +96,7 @@ class JomooBleClient:
         self.on_connectivity: Callable[[bool], None] | None = None
         self._client: BleakClient | None = None
         self._lock = asyncio.Lock()
+        self._connect_lock = asyncio.Lock()
         self._state: ToiletState | None = None
         self._state_event = asyncio.Event()
         self._idle_unsub: Callable[[], None] | None = None
@@ -119,6 +132,14 @@ class JomooBleClient:
         失败后等待设备/适配器释放，再抓最新广播重试，从而覆盖设备间歇广播的可连接
         窗口，在「秒连」与「失败快反馈」之间取得平衡。
         """
+        # Startup keep-alive and a user action can request a connection at the
+        # same time. Serialize discovery/connection so they never create two
+        # Bleak clients for the same address.
+        async with self._connect_lock:
+            await self._async_connect()
+
+    async def _async_connect(self) -> None:
+        """Connect after acquiring the shared connection-attempt lock."""
         if self.connected:
             return
 
@@ -128,9 +149,43 @@ class JomooBleClient:
 
         candidates = self._candidate_devices()
         if not candidates:
-            raise HomeAssistantError(
-                f"蓝牙范围内未找到 {self.address}，请确认 HA 蓝牙适配器或蓝牙代理可连接"
-            )
+            # HA 重启后，ESPHome 蓝牙代理可能已经上线，但还没有重新收到马桶广播。
+            # 按地址等待一条可连接广播；ACTIVE 会让 Auto 模式的代理临时主动扫描。
+            # 这比马上报“未找到”稳妥，且不会启动集成自己的第二个扫描器。
+            LOGGER.debug("%s 暂无新鲜广播，等待主动扫描发现马桶", self.address)
+            discovered = None
+            if (
+                async_process_advertisements is not None
+                and BluetoothScanningMode is not None
+                and BluetoothCallbackMatcher is not None
+            ):
+                try:
+                    discovered = await async_process_advertisements(
+                        self.hass,
+                        lambda service_info: bool(service_info.connectable)
+                        and getattr(service_info, "time", time.monotonic())
+                        >= time.monotonic() - 120,
+                        BluetoothCallbackMatcher(address=self.address),
+                        BluetoothScanningMode.ACTIVE,
+                        int(DISCOVERY_SCAN_DURATION),
+                    )
+                except asyncio.TimeoutError:
+                    discovered = None
+                except Exception as err:  # noqa: BLE001
+                    LOGGER.debug("%s 等待蓝牙广播失败: %s", self.address, err)
+
+            candidates = self._candidate_devices()
+            if not candidates and discovered is not None:
+                device = self._as_ble_device(discovered)
+                source = str(getattr(discovered, "source", "") or "")
+                if device is not None and source:
+                    candidates = [
+                        (device, source, int(getattr(discovered, "rssi", -127)))
+                    ]
+            if not candidates:
+                raise HomeAssistantError(
+                    f"蓝牙范围内未找到 {self.address}，请确认 HA 蓝牙适配器或蓝牙代理可连接"
+                )
 
         started = time.monotonic()
         last_err: Exception | None = None

@@ -19,7 +19,7 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "bluetooth"
+    "bluetooth_adapters"
   ],
   "documentation": "https://github.com/wylc12138/jomoo_zs860_ble",
   "iot_class": "local_polling",
