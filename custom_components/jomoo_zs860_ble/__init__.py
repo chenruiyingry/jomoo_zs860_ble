@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
 from .client import JomooBleClient
 from .const import CONF_ADDRESS, DOMAIN
@@ -20,7 +21,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
-    Platform.FAN,
+    Platform.CLIMATE,
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
@@ -28,7 +29,21 @@ PLATFORMS: list[Platform] = [
 ]
 
 
+def _remove_old_level_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """清理已由 Climate 实体替代的温度 select/fan 注册记录."""
+    registry = er.async_get(hass)
+    address = entry.data[CONF_ADDRESS]
+    for platform in ("select", "fan"):
+        for key in ("seat_temp", "water_temp", "air_temp", "wind_speed"):
+            entity_id = registry.async_get_entity_id(
+                platform, DOMAIN, f"{address}_{key}"
+            )
+            if entity_id is not None:
+                registry.async_remove(entity_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    _remove_old_level_entities(hass, entry)
     client = JomooBleClient(hass, entry.data[CONF_ADDRESS], entry.options)
     coordinator = JomooCoordinator(hass, client, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator

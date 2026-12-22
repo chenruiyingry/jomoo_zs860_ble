@@ -26,6 +26,60 @@ class SwitchDesc:
     depends_on: str | None = None  # 依赖的开关状态字段；该开关未开启时本实体不可用
 
 
+@dataclass(frozen=True, kw_only=True)
+class WashModeDesc:
+    key: str
+    name: str
+    icon: str
+    mode: str
+
+
+WASH_MODES: tuple[WashModeDesc, ...] = (
+    WashModeDesc(key="hip_wash", name="sw17-臀洗模式", icon="mdi:water", mode="hip_wash"),
+    WashModeDesc(key="woman_wash", name="sw18-妇洗模式", icon="mdi:water", mode="woman_wash"),
+    WashModeDesc(
+        key="defecation_wash", name="sw19-助便畅洗", icon="mdi:water-sync",
+        mode="defecation_wash",
+    ),
+    WashModeDesc(
+        key="auto_hip_wash", name="sw20-自动臀洗", icon="mdi:autorenew",
+        mode="auto_hip_wash",
+    ),
+    WashModeDesc(
+        key="auto_woman_wash", name="sw21-自动妇洗", icon="mdi:autorenew",
+        mode="auto_woman_wash",
+    ),
+    WashModeDesc(key="dry", name="sw22-暖风", icon="mdi:air-filter", mode="dry"),
+)
+
+WASH_MOVEMENT_MODES: tuple[WashModeDesc, ...] = (
+    WashModeDesc(
+        key="hip_wash_move", name="sw23-臀洗前后移动", icon="mdi:arrow-left-right",
+        mode="hip_wash",
+    ),
+    WashModeDesc(
+        key="woman_wash_move", name="sw24-妇洗前后移动", icon="mdi:arrow-left-right",
+        mode="woman_wash",
+    ),
+    WashModeDesc(
+        key="defecation_wash_move", name="sw25-助便畅洗前后移动",
+        icon="mdi:arrow-left-right", mode="defecation_wash",
+    ),
+    WashModeDesc(
+        key="auto_hip_wash_move", name="sw26-自动臀洗前后移动",
+        icon="mdi:arrow-left-right", mode="auto_hip_wash",
+    ),
+    WashModeDesc(
+        key="auto_woman_wash_move", name="sw27-自动妇洗前后移动",
+        icon="mdi:arrow-left-right", mode="auto_woman_wash",
+    ),
+    WashModeDesc(
+        key="dry_move", name="sw28-暖风前后移动", icon="mdi:arrow-left-right",
+        mode="dry",
+    ),
+)
+
+
 SWITCHES: tuple[SwitchDesc, ...] = (
     SwitchDesc(key="auto_flush", name="sw01-自动冲刷", on="auto_flush_on", off="auto_flush_off",
                icon="mdi:water-sync", attr="auto_flush", para_field="auto_flush"),
@@ -65,7 +119,54 @@ async def async_setup_entry(
 ) -> None:
     coordinator: JomooCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(JomooSwitch(coordinator, desc) for desc in SWITCHES)
-    async_add_entities([JomooAutoConnectSwitch(coordinator)])
+    async_add_entities(
+        [JomooAutoConnectSwitch(coordinator)]
+        + [JomooWashModeSwitch(coordinator, desc) for desc in WASH_MODES]
+        + [JomooWashMovementSwitch(coordinator, desc) for desc in WASH_MOVEMENT_MODES]
+    )
+
+
+class JomooWashModeSwitch(JomooEntity, SwitchEntity):
+    """清洗模式开关：开启动作，关闭时停止与该开关匹配的模式."""
+
+    def __init__(self, coordinator: JomooCoordinator, desc: WashModeDesc) -> None:
+        super().__init__(coordinator, f"wash_mode_{desc.key}", desc.name, desc.icon)
+        self.desc = desc
+
+    @property
+    def is_on(self) -> bool | None:
+        mode = self.coordinator.active_work_mode
+        return None if mode is None else mode == self.desc.mode
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_wash_mode(self.desc.mode, True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_wash_mode(self.desc.mode, False)
+
+
+class JomooWashMovementSwitch(JomooEntity, SwitchEntity):
+    """仅在对应清洗/暖风模式运行时可用的移动开关."""
+
+    def __init__(self, coordinator: JomooCoordinator, desc: WashModeDesc) -> None:
+        super().__init__(coordinator, desc.key, desc.name, desc.icon)
+        self.desc = desc
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.active_work_mode == self.desc.mode
+
+    @property
+    def is_on(self) -> bool | None:
+        if not self.available:
+            return None
+        return self.coordinator.wash_moving
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_wash_moving(self.desc.mode, True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_wash_moving(self.desc.mode, False)
 
 
 class JomooSwitch(JomooEntity, SwitchEntity):

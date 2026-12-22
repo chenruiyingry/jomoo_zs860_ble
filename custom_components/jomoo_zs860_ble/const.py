@@ -62,6 +62,7 @@ CONF_SEAT_TEMP = "seat_temp"
 CONF_WATER_TEMP = "water_temp"
 CONF_AIR_TEMP = "air_temp"
 CONF_WIND_SPEED = "wind_speed"
+CONF_BRUSH_FOAM_LEVEL = "brush_foam_level"
 
 # 配置里可设置的默认档位项及其默认值（存档位文字，与选项下拉框一致）
 DEFAULT_LEVELS = {

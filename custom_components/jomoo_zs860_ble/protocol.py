@@ -38,11 +38,32 @@ FUNC_COVER_CLOSE = 16
 FUNC_RING_OPEN = 19
 FUNC_RING_CLOSE = 17
 FUNC_DEODORIZATION = 18
+FUNC_DRY = 4
+FUNC_MOVING_WASH = 5
+FUNC_AUTO_WOMAN_WASH = 7
+FUNC_HIP_WASH = 8
+FUNC_DEFECATION_WASH = 10
+FUNC_WOMAN_WASH = 11
+FUNC_AUTO_HIP_WASH = 12
 FUNC_NIGHT_LIGHT = 25
 FUNC_PARA_SETTING = 25  # doParaSetting -> startToiletFunction(25)，参数下发共用
 
 # 0x1F 系列（_set1FAction）的功能码
 FUNC_1F = 0x1F
+
+# 标准清洗模式功能码及其喷嘴类型（妇洗使用独立喷嘴/水压参数）。
+WASH_MODE_FUNCTIONS: dict[str, tuple[int, bool]] = {
+    "hip_wash": (FUNC_HIP_WASH, False),
+    "woman_wash": (FUNC_WOMAN_WASH, True),
+    "defecation_wash": (FUNC_DEFECATION_WASH, False),
+    "auto_hip_wash": (FUNC_AUTO_HIP_WASH, False),
+    "auto_woman_wash": (FUNC_AUTO_WOMAN_WASH, True),
+    "dry": (FUNC_DRY, False),
+}
+
+# ZS860 控制器默认值为 6，相关控制器代码还使用 9；源码未给档位名称。
+BRUSH_FOAM_TEXT = {6: "6档", 9: "9档"}
+BRUSH_FOAM_REVERSE = {label: value for value, label in BRUSH_FOAM_TEXT.items()}
 
 
 def _checksum(frame: bytearray) -> int:
@@ -157,6 +178,13 @@ def build_para_setting(
     )
 
 
+def build_brush_foam_setting(level: int) -> bytes:
+    """刷圈发泡档位：setFoamTimeOnBrushRing -> 0x1F sub=32,val=128,档位."""
+    if level not in BRUSH_FOAM_TEXT:
+        raise ValueError(f"unsupported brush foam level: {level}")
+    return _build_cmd(FUNC_1F, 32, 128, level)
+
+
 # ---- 语义命令 -> 指令帧 ----
 COMMANDS: dict[str, bytes] = {
     # 状态查询（quaryDeviceState：BROAD_ADDRESS=0，功能码 226=E2）
@@ -255,6 +283,11 @@ class ToiletState:
     valid: bool = False
     frame_cmd: int = 0
     work_state: int = 0
+    brush_foam_level: int | None = None
+    work_mode: str | None = None
+    work_mode_known: bool = False
+    is_auto: bool = False
+    moving: bool = False
     on_seat: bool = False
     cover_open: bool = False
     ring_open: bool = False
@@ -266,6 +299,11 @@ class ToiletState:
     water_temp: int = 0
     air_temp: int = 0
     wind_speed: int = 1
+    hip_nozzle_position: int = 1
+    hip_water_pressure: int = 1
+    woman_nozzle_position: int = 1
+    woman_water_pressure: int = 1
+    wide_wash_level: int = 1
     night_light: bool = False
     light_sensor: bool = False
     auto_flush: bool = False
@@ -321,6 +359,10 @@ def _bit(byte: int, shift: int) -> bool:
 # 250=FA, 226=E2, 234=EA, 233=E9
 FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "work_state": (233,),
+    "work_mode": (233,),
+    "work_mode_known": (233,),
+    "is_auto": (233,),
+    "moving": (233,),
     "on_seat": (233,),
     "cover_open": (233, 234, 226),
     "ring_open": (234, 226),
@@ -332,6 +374,12 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "water_temp": (250, 226),
     "air_temp": (250, 226),
     "wind_speed": (250,),
+    "hip_nozzle_position": (250, 226),
+    "hip_water_pressure": (250, 226),
+    "woman_nozzle_position": (250, 226),
+    "woman_water_pressure": (250, 226),
+    "wide_wash_level": (250,),
+    "brush_foam_level": (226,),
     "night_light": (226,),
     "light_sensor": (250, 226),
     "auto_flush": (250, 226),
@@ -368,11 +416,17 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
 
     b7 = a[7]
     state.smart_power = _bit(b7, 7)
+    state.hip_nozzle_position = (b7 >> 4) & 0x07
     state.seat_temp = b7 & 0x07
 
     b8 = a[8]
     state.light_sensor = _bit(b8, 7)
+    state.hip_water_pressure = (b8 >> 4) & 0x07
     state.air_temp = b8 & 0x07
+
+    b9 = a[9]
+    state.woman_water_pressure = (b9 >> 4) & 0x0F
+    state.woman_nozzle_position = b9 & 0x0F
 
     b10 = a[10]
     state.wind_speed = (b10 >> 4) & 0x07
@@ -396,6 +450,7 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
     b13 = a[13]
     state.foot_sensor = _bit(b13, 5)
     state.auto_small_flush = _bit(b13, 4)
+    state.wide_wash_level = max(1, b13 & 0x07)
 
 
 def _parse_e2(state: ToiletState, a: bytes) -> None:
@@ -407,11 +462,20 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     state.night_light = _bit(b6, 0)
 
     b7 = a[7]
+    state.hip_nozzle_position = (b7 >> 4) & 0x07
     state.seat_temp = b7 & 0x0F
 
     b8 = a[8]
     state.light_sensor = _bit(b8, 7)
+    state.hip_water_pressure = (b8 >> 4) & 0x07
     state.air_temp = b8 & 0x07
+
+    if len(a) > 9:
+        b9 = a[9]
+        state.woman_water_pressure = (b9 >> 4) & 0x07
+        state.woman_nozzle_position = b9 & 0x07
+    if len(a) >= 13:
+        state.brush_foam_level = a[10]
 
 
 def _parse_ea(state: ToiletState, a: bytes) -> None:
@@ -432,21 +496,31 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
     # 不再写入 deodorization，避免与 FA 帧互相覆盖导致开关抖动。
     state.cover_open = _bit(b6, 3)
 
-    # 工作状态字节（映射到简化的 work_state 枚举，见 WORK_STATE_TEXT）
+    # E9 byte[10].bit3 表示自动模式，bit5 表示助便洗；byte[9].bit7
+    # 表示清洗移动，144 则是暖风移动。
     if len(a) > 9:
         c = a[9]
+        state.work_mode_known = True
+        state.is_auto = len(a) > 10 and _bit(a[10], 3)
+        state.moving = c == 144 or (c not in (1, 2, 3, 131, 16) and _bit(c, 7))
         state.nozzle_clean = c == 3
         state.replace_nozzle = c == 131
         if c == 3:
             state.work_state = 1  # 喷嘴清洁
         elif c in (16, 144):
             state.work_state = 2  # 暖风
-        elif c >> 5 & 1:
+            state.work_mode = "dry"
+        elif len(a) > 10 and _bit(a[10], 5):
+            state.work_state = 5  # 助便洗
+            state.work_mode = "defecation_wash"
+        elif _bit(c, 5):
             state.work_state = 3  # 臀洗
-        elif c >> 6 & 1:
+            state.work_mode = "auto_hip_wash" if state.is_auto else "hip_wash"
+        elif _bit(c, 6):
             state.work_state = 4  # 妇洗
-        elif c >> 5 & 0x02 and not (c >> 5 & 1):
-            state.work_state = 5  # 助便洗（U 位）
+            state.work_mode = "auto_woman_wash" if state.is_auto else "woman_wash"
+        else:
+            state.work_mode = None
         # 其余（1/2 停止待机等）保持 0 = 待机
 
     # 自清洁开关（E9 e[11] bit0，帧足够长时才有）
