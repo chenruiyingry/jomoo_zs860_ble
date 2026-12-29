@@ -320,6 +320,65 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.c._state.automatic_mode)
         self.assertEqual(self.c._state.work_text, "暖风中")
 
+    async def test_each_care_mode_starts_only_after_a_seated_report(self):
+        for mode, function in (
+            ("rear_wash", 8), ("front_wash", 11), ("defecation_wash", 10),
+            ("warm_air", 4), ("auto_rear_wash", 12), ("auto_front_wash", 7),
+        ):
+            with self.subTest(mode=mode):
+                self.responses = [(E2, FA_ON, E9_EMPTY), (E2, FA_ON, E9_SEATED)]
+                self.writes.clear()
+                with self.assertRaisesRegex(HomeAssistantError, "未报告着座"):
+                    await self.c.async_start_personal_care(mode)
+                await self.c.async_start_personal_care(mode)
+                self.assertEqual([frame[5] for frame in self.writes], [0xe2, 0xe2, function])
+                self.assertFalse(self.c.state.care_mode_is_on(mode))
+
+    async def test_care_modes_follow_device_and_repeated_on_does_not_restart(self):
+        for mode, code, flags in (
+            ("rear_wash", 0x20, 0), ("front_wash", 0x40, 0),
+            ("defecation_wash", 0x20, 0x20), ("warm_air", 16, 0),
+        ):
+            with self.subTest(mode=mode):
+                self.writes.clear()
+                active = report(0xe9, 0x80, 0, 0, code, flags, 0)
+                self.responses = [(E2, FA_ON, active), (active,)]
+                await self.c.async_start_personal_care(mode)
+                self.assertEqual(self.writes, [QUERY])
+                self.assertTrue(self.c.state.care_mode_is_on(mode))
+                await self.c.async_stop_personal_care(mode)
+                self.assertEqual([frame[5] for frame in self.writes], [0xe2, 0xe2, 0])
+                self.assertTrue(self.c.state.care_mode_is_on(mode))
+                self.c._handle_notify(None, bytearray(E9_SEATED))
+                self.assertFalse(self.c.state.care_mode_is_on(mode))
+
+    async def test_automatic_modes_stay_on_through_drying_and_stop_with_fallback(self):
+        for mode, wash in (("auto_rear_wash", 32), ("auto_front_wash", 64)):
+            with self.subTest(mode=mode):
+                self.c._state = None
+                self.writes.clear()
+                self.c._handle_notify(None, bytearray(report(0xe9, 0x80, 0, 0, wash, 8, 0)))
+                drying = report(0xe9, 0x80, 0, 0, 16, 8, 0)
+                self.c._handle_notify(None, bytearray(drying))
+                self.assertTrue(self.c.state.care_mode_is_on(mode))
+                self.assertFalse(self.c.state.care_mode_is_on("warm_air"))
+                self.responses = [(drying,), (drying,)]
+                await self.c.async_stop_personal_care("warm_air")
+                self.assertEqual(self.writes, [QUERY])
+                await self.c.async_stop_personal_care(mode)
+                self.assertEqual(self.writes, [QUERY, QUERY, p.COMMANDS["stop"]])
+                self.c._handle_notify(None, bytearray(E9_SEATED))
+                self.assertFalse(self.c.state.care_mode_is_on(mode))
+
+    async def test_untagged_automatic_drying_does_not_stop_an_unconfirmed_mode(self):
+        drying = report(0xe9, 0x80, 0, 0, 16, 8, 0)
+        self.responses = [(drying,)]
+        with self.assertRaisesRegex(HomeAssistantError, "bt11"):
+            await self.c.async_stop_personal_care("auto_rear_wash")
+        self.assertIsNone(self.c.state.care_mode_is_on("auto_rear_wash"))
+        self.assertIsNone(self.c.state.care_mode_is_on("auto_front_wash"))
+        self.assertEqual(self.writes, [QUERY])
+
     async def test_wait_for_fresh_connectable_advertisement(self):
         peer=object()
         info=SimpleNamespace(device=peer,source="proxy",rssi=-60,connectable=True)

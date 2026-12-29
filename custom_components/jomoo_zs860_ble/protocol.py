@@ -265,6 +265,15 @@ CARE_IDLE = 0
 CARE_WARM_AIR = 2
 CARE_REAR_WASH = 3
 CARE_FRONT_WASH = 4
+CARE_DEFECATION_WASH = 5
+
+CARE_MODE_BY_STATE = {
+    CARE_REAR_WASH: "rear_wash",
+    CARE_FRONT_WASH: "front_wash",
+    CARE_DEFECATION_WASH: "defecation_wash",
+    CARE_WARM_AIR: "warm_air",
+}
+AUTOMATIC_CARE_MODES = {"自动臀洗": "auto_rear_wash", "自动妇洗": "auto_front_wash"}
 
 CARE_MOVEMENT_MODES = {
     "wash_move": {CARE_REAR_WASH: "rear_wash", CARE_FRONT_WASH: "front_wash"},
@@ -294,7 +303,8 @@ class ToiletState:
     frame_cmd: int = 0
     work_state: int = 0
     on_seat: bool = False
-    automatic_care: bool = False
+    care_work_state: int | None = None
+    automatic_care: bool | None = None
     automatic_mode: str | None = None
     wash_move: bool = False
     warm_air_move: bool = False
@@ -336,6 +346,17 @@ class ToiletState:
     filter_insufficient: bool = False
     fault: bool = False
 
+    def care_mode_is_on(self, mode: str) -> bool | None:
+        if self.care_work_state is None:
+            return None
+        if self.automatic_care:
+            active = AUTOMATIC_CARE_MODES.get(self.automatic_mode)
+            if active is None and mode in AUTOMATIC_CARE_MODES.values():
+                return None
+        else:
+            active = CARE_MODE_BY_STATE.get(self.care_work_state)
+        return active == mode
+
     @property
     def flushing(self) -> bool:
         return self.flushing_large or self.flushing_small
@@ -370,6 +391,7 @@ def _bit(byte: int, shift: int) -> bool:
 FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "brush_foam_level": (226,),
     "work_state": (233,),
+    "care_work_state": (233,),
     "on_seat": (233,),
     "automatic_care": (233,),
     "wash_move": (233,),
@@ -592,7 +614,8 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
     # 工作状态字节（映射到简化的 work_state 枚举，见 WORK_STATE_TEXT）
     if len(a) >= 12:
         c = a[9]
-        state.automatic_care = len(a) >= 13 and _bit(a[10], 3)
+        if len(a) >= 13:
+            state.automatic_care = _bit(a[10], 3)
         state.nozzle_clean = c == 3
         state.replace_nozzle = c == 131
         if c == 3:
@@ -601,7 +624,7 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
             state.work_state = CARE_WARM_AIR
             state.warm_air_move = c == 144
         elif len(a) >= 13 and _bit(a[10], 5):
-            state.work_state = 5  # 助便洗
+            state.work_state = CARE_DEFECATION_WASH
         elif c >> 5 & 1:
             state.work_state = CARE_REAR_WASH
             state.wash_move = _bit(c, 7)
@@ -609,6 +632,9 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
             state.work_state = CARE_FRONT_WASH
             state.wash_move = _bit(c, 7)
         # 其余（1/2 停止待机等）保持 0 = 待机
+
+    if len(a) >= 13:
+        state.care_work_state = state.work_state
 
     # 自清洁开关（E9 e[11] bit0，帧足够长时才有）
     if len(a) >= 14:

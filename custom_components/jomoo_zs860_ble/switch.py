@@ -61,6 +61,16 @@ SWITCHES: tuple[SwitchDesc, ...] = (
 )
 
 
+CARE_SWITCHES = (
+    ("rear_wash", "sw19-臀洗", "mdi:water"),
+    ("front_wash", "sw20-妇洗", "mdi:water-outline"),
+    ("defecation_wash", "sw21-助便畅洗", "mdi:water-sync"),
+    ("warm_air", "sw22-暖风", "mdi:weather-windy"),
+    ("auto_rear_wash", "sw23-自动臀洗", "mdi:water"),
+    ("auto_front_wash", "sw24-自动妇洗", "mdi:water-outline"),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -71,6 +81,11 @@ async def async_setup_entry(
         JomooCareMovementSwitch(coordinator, "wash_move", "sw17-移动喷洗"),
         JomooCareMovementSwitch(coordinator, "warm_air_move", "sw18-暖风移动"),
     ])
+
+    async_add_entities(
+        JomooCareModeSwitch(coordinator, action, name, icon)
+        for action, name, icon in CARE_SWITCHES
+    )
 
 
 class JomooSwitch(JomooEntity, SwitchEntity):
@@ -107,6 +122,23 @@ class JomooSwitch(JomooEntity, SwitchEntity):
             await self.coordinator.async_send_para_switch(self.desc.para_field, False, self._opt_key)
         else:
             await self.coordinator.async_send(self.desc.off, self._opt_key, False)
+
+
+class JomooCareModeSwitch(JomooEntity, SwitchEntity):
+    def __init__(self, coordinator: JomooCoordinator, action: str, name: str, icon: str) -> None:
+        super().__init__(coordinator, action, name, icon)
+        self._action = action
+
+    @property
+    def is_on(self) -> bool | None:
+        state = self.coordinator.client.state
+        return state.care_mode_is_on(self._action) if state is not None else None
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_start_personal_care(self._action)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_stop_personal_care(self._action)
 
 
 class JomooCareMovementSwitch(JomooEntity, SwitchEntity):

@@ -265,7 +265,7 @@ class JomooBleClient:
 
                 # 连接成功
                 if self._state is not None:
-                    self._state = replace(self._state, automatic_mode=None)
+                    self._state = replace(self._state, automatic_mode=None, care_work_state=None)
                 self._client = client
                 self._notify_connectivity(True)
                 self._schedule_idle_disconnect()
@@ -483,15 +483,7 @@ class JomooBleClient:
         """Read and preserve the other settings before writing a full frame."""
         async with self._lock:
             if function == FUNC_STOP:
-                # Stop can use cached settings or the bare command.
-                state = self._state
-                frame = COMMANDS["stop"]
-                if state is not None and self._settings_seen == {226, 250}:
-                    try:
-                        frame = build_settings_frame(function, state)
-                    except ValueError:
-                        LOGGER.debug("缓存参数无法安全编码，使用停止回退帧")
-                await self._write_locked(await self._connected_client(), frame)
+                await self._write_locked(await self._connected_client(), self._stop_frame())
                 return
 
             client = await self._connected_client()
@@ -501,6 +493,26 @@ class JomooBleClient:
             if toggle is not None and getattr(state, toggle[0]) == toggle[1]:
                 return
             await self._write_control_locked(client, build_settings_frame, function, state, **changes)
+
+    def _stop_frame(self) -> bytes:
+        state = self._state
+        if state is not None and self._settings_seen == {226, 250}:
+            try:
+                return build_settings_frame(FUNC_STOP, state)
+            except ValueError:
+                LOGGER.debug("缓存参数无法安全编码，使用停止回退帧")
+        return COMMANDS["stop"]
+
+    async def async_stop_personal_care(self, action: str) -> None:
+        """Stop only the mode confirmed by a fresh work-status report."""
+        async with self._lock:
+            client = await self._connected_client()
+            state = await self._query_locked(client, work_status=True)
+            active = state.care_mode_is_on(action) if state is not None else None
+            if active is None:
+                raise HomeAssistantError("未确认当前清洗或暖风模式，可使用 bt11-停止")
+            if active:
+                await self._write_locked(client, self._stop_frame())
 
     async def async_set_brush_foam_level(self, level: int) -> None:
         """Write the foam setting and confirm it from a fresh E2 report."""
@@ -526,7 +538,8 @@ class JomooBleClient:
             raise HomeAssistantError("未收到马桶的最新着座和档位状态，未启动")
         if not state.on_seat:
             raise HomeAssistantError("马桶未报告着座，未启动清洗或暖风")
-        await self._write_control_locked(client, build_personal_care, action, state)
+        if self._state is None or self._state.care_mode_is_on(action) is not True:
+            await self._write_control_locked(client, build_personal_care, action, state)
 
     async def async_set_care_movement(self, movement: str, enabled: bool) -> None:
         """Change movement only within a freshly confirmed active care mode."""
@@ -609,6 +622,7 @@ class JomooBleClient:
     async def _query_locked(
         self, client: BleakClient, timeout: float = STATE_TIMEOUT, *,
         personal_care: bool = False, settings: bool = False, brush_foam: bool = False,
+        work_status: bool = False,
     ) -> ToiletState | None:
         needs_settings = settings or personal_care
         try:
@@ -620,7 +634,7 @@ class JomooBleClient:
                 if needs_settings:
                     self._parameter_report.clear()
                     self._basic_settings_report.clear()
-                if personal_care:
+                if personal_care or work_status:
                     self._occupancy_report.clear()
                 if brush_foam:
                     self._brush_foam_report.clear()
@@ -634,11 +648,13 @@ class JomooBleClient:
                     raise HomeAssistantError(f"状态查询失败: {err}") from err
                 self._schedule_idle_disconnect()
                 try:
-                    await asyncio.wait_for(
-                        self._brush_foam_report.wait() if brush_foam else
-                        self._wait_for_reports(needs_settings, personal_care),
-                        timeout,
-                    )
+                    if work_status:
+                        reports_ready = self._occupancy_report.wait()
+                    elif brush_foam:
+                        reports_ready = self._brush_foam_report.wait()
+                    else:
+                        reports_ready = self._wait_for_reports(needs_settings, personal_care)
+                    await asyncio.wait_for(reports_ready, timeout)
                 except asyncio.TimeoutError:
                     continue
                 if self._client is not client or not client.is_connected:
@@ -1019,7 +1035,7 @@ class JomooBleClient:
                     setattr(merged, field_name, value)
         merged.valid = True
         merged.frame_cmd = cmd
-        if cmd == 233:
+        if cmd == 233 and new.automatic_care is not None:
             if not new.automatic_care:
                 merged.automatic_mode = "未运行"
             elif new.work_state == CARE_REAR_WASH:

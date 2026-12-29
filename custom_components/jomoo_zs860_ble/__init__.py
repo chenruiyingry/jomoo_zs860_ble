@@ -5,10 +5,12 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
 from .client import JomooBleClient
 from .const import CONF_ADDRESS, DOMAIN
 from .coordinator import JomooCoordinator
+from .switch import CARE_SWITCHES
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -35,6 +37,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    registry = er.async_get(hass)
+    for action, _, _ in CARE_SWITCHES:
+        entity_id = registry.async_get_entity_id("button", DOMAIN, f"{client.address}_{action}")
+        if entity_id is not None:
+            old_button = registry.async_get(entity_id)
+            if old_button is not None and old_button.config_entry_id == entry.entry_id:
+                registry.async_remove(entity_id)
+
     # 按已保存的连接策略启动；默认保持常连，并立即启动首轮连接尝试。
     client.start()
     return True

@@ -176,6 +176,10 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
         await self.client.async_start_personal_care(action)
         self.hass.async_create_task(self.async_refresh_state())
 
+    async def async_stop_personal_care(self, action: str) -> None:
+        await self.client.async_stop_personal_care(action)
+        self.hass.async_create_task(self.async_refresh_state())
+
     async def async_set_care_movement(self, movement: str, enabled: bool) -> None:
         await self.client.async_set_care_movement(movement, enabled)
         await self.async_refresh_state()
