@@ -32,6 +32,8 @@ class SensorDesc:
 SENSORS: tuple[SensorDesc, ...] = (
     SensorDesc(key="work_state", name="工作状态", icon="mdi:toilet",
                attr="work_text", options=WORK_STATE_OPTIONS),
+    SensorDesc(key="automatic_mode", name="自动清洗模式", icon="mdi:toilet",
+               attr="automatic_mode", options=("未运行", "自动臀洗", "自动妇洗")),
     SensorDesc(key="seat_temp", name="座温", icon="mdi:seat",
                attr="seat_temp_text", options=SEAT_TEMP_OPTIONS),
     SensorDesc(key="water_temp", name="水温", icon="mdi:water-thermometer",
@@ -58,6 +60,8 @@ class JomooTextSensor(JomooEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
+        if self.desc.key == "automatic_mode" and not self.coordinator.connected:
+            return None
         state = self.state_obj
         if state is None or not state.valid:
             return None

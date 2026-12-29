@@ -6,6 +6,7 @@ import asyncio
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, time as dtime, timedelta
 
 from bleak import BleakClient
@@ -226,6 +227,8 @@ class JomooBleClient:
                     continue
 
                 # 连接成功
+                if self._state is not None:
+                    self._state = replace(self._state, automatic_mode=None)
                 self._client = client
                 self._notify_connectivity(True)
                 self._schedule_idle_disconnect()
@@ -933,14 +936,20 @@ class JomooBleClient:
         它们互补。按 FRAME_FIELDS 判断新帧覆盖哪些字段，避免后到的 E2 帧
         把 FA 帧已读到的开关覆盖成 False。
         """
-        if old is None or not old.valid:
-            return new
-        import dataclasses
-        merged = dataclasses.replace(old)
+        merged = replace(old) if old is not None and old.valid else replace(new)
         cmd = new.frame_cmd
         for field_name, frame_cmds in FRAME_FIELDS.items():
             if cmd in frame_cmds:
                 setattr(merged, field_name, getattr(new, field_name))
         merged.valid = True
         merged.frame_cmd = cmd
+        if cmd == 233:
+            if not new.automatic_care:
+                merged.automatic_mode = "未运行"
+            elif new.work_state == CARE_REAR_WASH:
+                merged.automatic_mode = "自动臀洗"
+            elif new.work_state == CARE_FRONT_WASH:
+                merged.automatic_mode = "自动妇洗"
+            elif merged.automatic_mode == "未运行":
+                merged.automatic_mode = None
         return merged

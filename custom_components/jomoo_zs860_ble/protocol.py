@@ -272,6 +272,7 @@ class ToiletState:
     work_state: int = 0
     on_seat: bool = False
     automatic_care: bool = False
+    automatic_mode: str | None = None
     wash_move: bool = False
     warm_air_move: bool = False
     cover_open: bool = False

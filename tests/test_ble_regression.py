@@ -1,0 +1,210 @@
+"""Offline BLE regressions. Run this file in a standalone Python process."""
+
+import asyncio
+import functools
+import importlib
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, main
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "jomoo_zs860_ble"
+def module(name, **attrs):
+    result = ModuleType(name)
+    result.__dict__.update(attrs)
+    sys.modules[name] = result
+    return result
+
+class HomeAssistantError(Exception):
+    pass
+class BleakError(Exception):
+    pass
+
+for name in ("homeassistant", "homeassistant.components", "homeassistant.helpers", "homeassistant.util"):
+    module(name, __path__=[])
+module("homeassistant.components.bluetooth", __path__=[], BluetoothScanningMode=SimpleNamespace(ACTIVE=1),
+       async_process_advertisements=AsyncMock(), async_ble_device_from_address=lambda *a, **k: None,
+       async_discovered_service_info=lambda *a, **k: [])
+module("homeassistant.components.bluetooth.match", BluetoothCallbackMatcher=lambda **kw: kw)
+module("homeassistant.config_entries", ConfigEntry=object)
+module("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
+module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
+module("homeassistant.helpers.event", async_call_later=lambda *a: lambda: None)
+module("homeassistant.util.dt")
+module("bleak", __path__=[], BleakClient=object)
+module("bleak.exc", BleakError=BleakError)
+module("bleak_retry_connector", close_stale_connections_by_address=AsyncMock(), wait_for_disconnect=AsyncMock())
+module("integration_under_test", __path__=[str(ROOT)])
+ble=importlib.import_module("integration_under_test.client")
+p=importlib.import_module("integration_under_test.protocol")
+
+def report(code,*data):
+    body=bytes([len(data)+4,0x21,0x92,code,*data])
+    return b"\xf3\xf4"+body+bytes([sum(body)&255,0xfc])
+
+E2=report(0xe2,0x4f,0x32,0xd3,0x24,9)
+FA_ON=report(0xfa,0x4a,0xb2,0xd3,0x24,0x42,8,0,0x35)
+FA_OFF=report(0xfa,0x4a,0xb2,0xd3,0x24,0x42,0,0,0x35)
+E9_SEATED=report(0xe9,0x80,0,0,1,0,0)
+E9_EMPTY=report(0xe9,0,0,0,1,0,0)
+QUERY=p.COMMANDS["query_state"]
+
+class Tests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.background=[]
+        def background(hass,coro,name,*,eager_start):
+            self.assertFalse(eager_start)
+            task=asyncio.create_task(coro,name=name)
+            self.background.append(task)
+            return task
+        self.c=ble.JomooBleClient(SimpleNamespace(), "AA:BB:CC:DD:EE:FF",
+                                 entry=SimpleNamespace(async_create_background_task=background))
+        self.c.async_query_state=functools.partial(self.c.async_query_state, timeout=.015)
+        self.writes=[]
+        self.responses=[]
+        self.c._client=SimpleNamespace(is_connected=True, write_gatt_char=self.write)
+    async def write(self, uuid, frame, *, response):
+        self.writes.append(frame)
+        if frame==QUERY and self.responses:
+            reports=self.responses.pop(0)
+            for item in reports:
+                if item is None:
+                    self.c._handle_disconnect(self.c._client)
+                else:
+                    self.c._handle_notify(None,bytearray(item))
+    async def asyncTearDown(self):
+        for task in self.background:
+            task.cancel()
+        await asyncio.gather(*self.background, return_exceptions=True)
+    def test_valid_and_invalid_reports(self):
+        for f in (E2,FA_ON,E9_SEATED):
+            self.assertIsNotNone(p.parse_frame(f))
+        bad_checksum=bytearray(E2)
+        bad_checksum[6]^=1
+        wrong_length=bytearray(FA_ON)
+        wrong_length[2]-=1
+        wrong_length[-2]=sum(wrong_length[2:-2])&255
+        for f in (bad_checksum,wrong_length,report(0xfa,*bytes(7)),report(0xe2,*bytes(3)),QUERY,E9_SEATED[:9],b""):
+            self.assertIsNone(p.parse_frame(f),f.hex())
+    async def test_same_attempt_complete_in_either_order(self):
+        for reports in ((E2,FA_ON),(FA_ON,E2)):
+            self.responses=[reports]
+            state=await self.c.async_query_state(settings=True)
+            self.assertTrue(state.auto_flush and state.light_sensor and state.auto_temp)
+    async def test_partial_attempts_cannot_be_combined(self):
+        self.responses=[(E2,),(FA_ON,)]
+        with self.assertRaises(HomeAssistantError):
+            await self.c.async_send_settings(25,seat_temp=3)
+        self.assertEqual(self.writes,[QUERY,QUERY])
+    async def test_ignored_corruption_does_not_satisfy_query(self):
+        broken=bytearray(FA_ON)
+        broken[-2]^=1
+        self.responses=[(E2,broken),()]
+        self.assertIsNone(await self.c.async_query_state(settings=True))
+    async def test_disconnect_aborts_instead_of_reconnecting_to_send(self):
+        self.responses=[(E2,None)]
+        with self.assertRaises(HomeAssistantError):
+            await self.c.async_send_settings(25,seat_temp=3)
+        self.assertEqual(self.writes,[QUERY])
+    async def test_temperature_preserves_auto_flush_and_night_light(self):
+        self.responses=[(FA_ON,E2)]
+        await self.c.async_send_settings(25,seat_temp=3)
+        changed=self.writes[-1]
+        self.assertEqual(changed[5],25)
+        self.assertEqual(changed[6]&3,3)
+        self.assertEqual(changed[8]&0x80,0x80)
+    async def test_toggle_idempotent(self):
+        self.responses=[(E2,FA_ON),(E2,FA_OFF)]
+        await self.c.async_send_settings(2,toggle=("auto_temp",True))
+        await self.c.async_send_settings(2,toggle=("auto_temp",False))
+        self.assertEqual(self.writes,[QUERY,QUERY])
+    async def test_toggle_changes_once(self):
+        self.responses=[(E2,FA_ON),(E2,FA_OFF)]
+        await self.c.async_send_settings(2,toggle=("auto_temp",False))
+        await self.c.async_send_settings(2,toggle=("auto_temp",False))
+        self.assertEqual([frame[5] for frame in self.writes],[0xe2,2,0xe2])
+    async def test_stop_without_settings(self):
+        await self.c.async_send_settings(p.FUNC_STOP)
+        self.assertEqual(self.writes,[p.COMMANDS["stop"]])
+    async def test_unoccupied_or_missing_occupancy_does_not_start(self):
+        for responses in ([(E2,FA_ON,E9_EMPTY)],[(E2,FA_ON),(E2,FA_ON)]):
+            self.responses=responses
+            with self.assertRaises(HomeAssistantError):
+                await self.c.async_start_personal_care("auto_rear_wash")
+        self.assertTrue(all(f==QUERY for f in self.writes))
+    async def test_occupied_auto_wash(self):
+        self.responses=[(E2,FA_ON,E9_SEATED)]
+        await self.c.async_start_personal_care("auto_rear_wash")
+        self.assertEqual(self.writes[-1][5],12)
+    def test_automatic_wash_mode_persists_into_dry_and_clears_on_end(self):
+        for wash_code, mode in ((32, "自动臀洗"), (64, "自动妇洗")):
+            with self.subTest(mode=mode):
+                self.c._state = None
+                for code, flags, expected in (
+                    (wash_code, 8, mode),
+                    (1, 8, mode),
+                    (16, 8, mode),
+                    (1, 0, "未运行"),
+                ):
+                    self.c._handle_notify(None, bytearray(report(0xe9, 0x80, 0, 0, code, flags, 0)))
+                    self.c._handle_notify(None, bytearray(FA_ON))
+                    self.assertEqual(self.c._state.automatic_mode, expected)
+                    if code == 16:
+                        self.assertEqual(self.c._state.work_text, "暖风中")
+
+    def test_joining_during_warm_air_does_not_guess_automatic_wash_mode(self):
+        self.c._handle_notify(None, bytearray(E9_EMPTY))
+        self.c._handle_notify(None, bytearray(report(0xe9, 0x80, 0, 0, 16, 8, 0)))
+        self.assertIsNone(self.c._state.automatic_mode)
+        self.assertEqual(self.c._state.work_text, "暖风中")
+
+    async def test_wait_for_fresh_connectable_advertisement(self):
+        peer=object()
+        info=SimpleNamespace(device=peer,source="proxy",rssi=-60,connectable=True)
+        mock=AsyncMock(return_value=info)
+        with patch.object(ble,"async_process_advertisements",mock):
+            self.assertEqual(await self.c._wait_for_advertisement(),[(peer,"proxy",-60)])
+        matcher=mock.await_args.args[2]
+        self.assertEqual(matcher,{"address":self.c.address})
+        accepts=mock.await_args.args[1]
+        self.assertTrue(accepts(info))
+        self.assertFalse(accepts(SimpleNamespace(connectable=False)))
+    async def test_connect_attempts_are_serialized(self):
+        self.c._client=None
+        started=asyncio.Event()
+        release=asyncio.Event()
+        async def connect():
+            if self.c.connected:
+                return
+            started.set()
+            await release.wait()
+            self.c._client=SimpleNamespace(is_connected=True)
+        with patch.object(self.c,"_async_connect",side_effect=connect) as mock:
+            one=asyncio.create_task(self.c.async_connect())
+            await started.wait()
+            two=asyncio.create_task(self.c.async_connect())
+            await asyncio.sleep(0)
+            self.assertEqual(mock.await_count,1)
+            release.set()
+            await asyncio.gather(one,two)
+        self.assertTrue(self.c.connected)
+    async def test_reconnect_owned_by_config_entry(self):
+        self.c._client=None
+        with patch.object(self.c,"async_connect",side_effect=HomeAssistantError("offline")) as connect:
+            self.c.start()
+            await asyncio.sleep(0)
+            connect.assert_awaited_once()
+            task=self.c._reconnect_task
+            self.assertIn(task,self.background)
+            self.assertFalse(task.done())
+            await self.c.async_disconnect()
+            await asyncio.gather(task,return_exceptions=True)
+            self.assertTrue(task.cancelled())
+    async def test_retired_client_does_not_start_reconnect(self):
+        current=self.c._client
+        self.c._handle_disconnect(object())
+        self.assertIs(self.c._client,current)
+        self.assertEqual(self.background,[])
+if __name__=="__main__":
+    main(verbosity=2)
