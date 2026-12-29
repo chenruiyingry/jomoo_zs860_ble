@@ -67,6 +67,7 @@ from .const import (
 from .protocol import (
     CARE_FRONT_WASH,
     CARE_IDLE,
+    CARE_MOVEMENT_MODES,
     CARE_REAR_WASH,
     CARE_WARM_AIR,
     CHARACTERISTIC_UUID,
@@ -509,15 +510,22 @@ class JomooBleClient:
             raise HomeAssistantError("未收到马桶的最新着座和档位状态，未启动")
         if not state.on_seat:
             raise HomeAssistantError("马桶未报告着座，未启动清洗或暖风")
-        if action == "wash_move" and (
-            state.automatic_care or state.work_state not in (CARE_REAR_WASH, CARE_FRONT_WASH)
-        ):
-            raise HomeAssistantError("请先启动独立臀洗或妇洗，再使用移动喷洗")
-        if action == "warm_air_move" and (
-            state.automatic_care or state.work_state != CARE_WARM_AIR
-        ):
-            raise HomeAssistantError("请先启动独立暖风，再使用暖风移动")
         await self._write_locked(client, build_personal_care(action, state))
+
+    async def async_set_care_movement(self, movement: str, enabled: bool) -> None:
+        """Change movement only within a freshly confirmed active care mode."""
+        async with self._lock:
+            client = await self._connected_client()
+            state = await self._query_locked(client, personal_care=True)
+            if state is None or not state.valid or not state.on_seat:
+                raise HomeAssistantError("未确认马桶着座和最新工作状态，未切换移动")
+            fixed_mode = CARE_MOVEMENT_MODES[movement].get(state.work_state)
+            if state.automatic_care or fixed_mode is None:
+                raise HomeAssistantError("请先启动对应的独立清洗或暖风，再切换移动")
+            if getattr(state, movement) != enabled:
+                await self._write_locked(
+                    client, build_personal_care(movement if enabled else fixed_mode, state)
+                )
 
     async def async_set_care_parameter(self, field: str, level: int) -> None:
         async with self._lock:

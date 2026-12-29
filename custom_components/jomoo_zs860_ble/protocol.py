@@ -250,6 +250,11 @@ CARE_WARM_AIR = 2
 CARE_REAR_WASH = 3
 CARE_FRONT_WASH = 4
 
+CARE_MOVEMENT_MODES = {
+    "wash_move": {CARE_REAR_WASH: "rear_wash", CARE_FRONT_WASH: "front_wash"},
+    "warm_air_move": {CARE_WARM_AIR: "warm_air"},
+}
+
 WORK_STATE_TEXT = {
     0: "待机",
     1: "喷嘴清洁中",

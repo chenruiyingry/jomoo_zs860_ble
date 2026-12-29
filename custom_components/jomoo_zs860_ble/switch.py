@@ -12,6 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .coordinator import JomooCoordinator
 from .entity import JomooEntity
+from .protocol import CARE_MOVEMENT_MODES
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -65,7 +66,11 @@ async def async_setup_entry(
 ) -> None:
     coordinator: JomooCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(JomooSwitch(coordinator, desc) for desc in SWITCHES)
-    async_add_entities([JomooAutoConnectSwitch(coordinator)])
+    async_add_entities([
+        JomooAutoConnectSwitch(coordinator),
+        JomooCareMovementSwitch(coordinator, "wash_move", "sw17-移动喷洗"),
+        JomooCareMovementSwitch(coordinator, "warm_air_move", "sw18-暖风移动"),
+    ])
 
 
 class JomooSwitch(JomooEntity, SwitchEntity):
@@ -102,6 +107,33 @@ class JomooSwitch(JomooEntity, SwitchEntity):
             await self.coordinator.async_send_para_switch(self.desc.para_field, False, self._opt_key)
         else:
             await self.coordinator.async_send(self.desc.off, self._opt_key, False)
+
+
+class JomooCareMovementSwitch(JomooEntity, SwitchEntity):
+    """Toggle movement within independent wash or drying."""
+
+    def __init__(self, coordinator: JomooCoordinator, movement: str, name: str) -> None:
+        super().__init__(coordinator, movement, name, "mdi:swap-horizontal")
+        self._movement = movement
+
+    @property
+    def available(self) -> bool:
+        state = self.state_obj
+        return bool(
+            state and state.valid and state.on_seat and not state.automatic_care
+            and state.work_state in CARE_MOVEMENT_MODES[self._movement]
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        state = self.state_obj
+        return getattr(state, self._movement) if state is not None and state.valid else None
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_care_movement(self._movement, True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_care_movement(self._movement, False)
 
 
 class JomooAutoConnectSwitch(JomooEntity, SwitchEntity):

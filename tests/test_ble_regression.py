@@ -176,6 +176,34 @@ class Tests(IsolatedAsyncioTestCase):
             with self.assertRaises(HomeAssistantError):
                 await self.c.async_start_personal_care("auto_rear_wash")
         self.assertTrue(all(f==QUERY for f in self.writes))
+    async def test_movement_switch_uses_current_mode_to_return_to_fixed(self):
+        for movement, fixed, moving, function in (
+            ("wash_move", 0x20, 0xa0, 0x08),
+            ("wash_move", 0x40, 0xc0, 0x0b),
+            ("warm_air_move", 0x10, 0x90, 0x04),
+        ):
+            with self.subTest(movement=movement, function=function):
+                self.writes.clear()
+                def status(code):
+                    return (E2, FA_ON, report(0xe9, 0x80, 0, 0, code, 0, 0))
+
+                self.responses = [status(fixed), status(moving), status(moving), status(fixed)]
+                for enabled in (True, True, False, False):
+                    await self.c.async_set_care_movement(movement, enabled)
+                self.assertEqual(
+                    [frame[5] for frame in self.writes],
+                    [0xe2, 0x05, 0xe2, 0xe2, function, 0xe2],
+                )
+
+    async def test_movement_switch_rejects_idle_automatic_and_unoccupied(self):
+        for occupancy, mode, flags in (
+            (0x80, 1, 0), (0x80, 0xa0, 8), (0, 0xa0, 0), (0x80, 0x90, 0),
+        ):
+            self.responses = [(E2, FA_ON, report(0xe9, occupancy, 0, 0, mode, flags, 0))]
+            with self.assertRaises(HomeAssistantError):
+                await self.c.async_set_care_movement("wash_move", False)
+        self.assertEqual(self.writes, [QUERY] * 4)
+
     async def test_defecation_wash_requires_occupied_seat(self):
         self.responses = [(E2, FA_ON, E9_EMPTY), (E2, FA_ON, E9_SEATED)]
         with self.assertRaisesRegex(HomeAssistantError, "未报告着座"):
