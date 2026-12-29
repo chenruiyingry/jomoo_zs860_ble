@@ -459,6 +459,16 @@ def _reported_settings(state: ToiletState) -> dict[str, int | None]:
 
 def build_personal_care(action: str, state: ToiletState) -> bytes:
     """Build the model 237373's native personal-care command from device settings."""
+    if action == "men_quick_wash":
+        params = _reported_settings(state)
+        # ZS860 custom preset 4 uses the auto rear-wash command with its own timings.
+        params.update(
+            water_temp=3, air_temp=2, nozzle_pos=3, water_pressure=4,
+            wide_wash_level=1, clean_mode_id=4, user_id=1,
+            wash_seconds=60, dry_seconds=120, custom_preset=True,
+        )
+        return build_toilet_function(FUNC_AUTO_REAR_WASH, **params)
+
     commands = {
         "rear_wash": FUNC_REAR_WASH,
         "defecation_wash": FUNC_DEFECATION_WASH,

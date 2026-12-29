@@ -294,6 +294,24 @@ class Tests(IsolatedAsyncioTestCase):
         state = p.parse_frame(report(0xe9, 0x80, 0, 0, 0x20, 0x20, 0))
         self.assertEqual(state.work_text, "助便洗中")
 
+    async def test_men_quick_wash_requires_fresh_occupancy_and_full_settings(self):
+        self.responses = [(E2, FA_ON, E9_EMPTY), (E2, FA_ON), (E2, FA_ON)]
+        for _ in range(2):
+            with self.assertRaises(HomeAssistantError):
+                await self.c.async_start_personal_care("men_quick_wash")
+        self.assertEqual(self.writes, [QUERY, QUERY, QUERY])
+
+    async def test_men_quick_wash_uses_custom_preset_and_existing_stop(self):
+        self.responses = [(E2, FA_ON, E9_SEATED), (E2, FA_ON, E9_SEATED)]
+        await self.c.async_start_personal_care("men_quick_wash")
+        await self.c.async_start_personal_care("auto_rear_wash")
+        custom, ordinary = self.writes[1], self.writes[3]
+        self.assertEqual(custom[5:17], bytes.fromhex("0c 3f b2 c2 10 00 41 3c 00 78 00 14"))
+        self.assertEqual(ordinary[11:17], bytes.fromhex("40 00 00 00 00 00"))
+        await self.c.async_send_settings(p.FUNC_STOP)
+        self.assertEqual(self.writes[-1][5], p.FUNC_STOP)
+        self.assertEqual(self.writes[-1][11:17], bytes.fromhex("40 00 00 00 00 00"))
+
     async def test_occupied_auto_wash(self):
         self.responses=[(E2,FA_ON,E9_SEATED)]
         await self.c.async_start_personal_care("auto_rear_wash")

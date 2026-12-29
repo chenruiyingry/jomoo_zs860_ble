@@ -37,6 +37,7 @@ BUTTONS: tuple[ButtonDesc, ...] = (
     ButtonDesc(key="stop", name="bt11-停止", icon="mdi:stop", command="stop"),
     ButtonDesc(key="refresh", name="bt12-刷新状态", icon="mdi:refresh", command=None),
     ButtonDesc(key="apply_defaults", name="bt13-恢复默认值", icon="mdi:restore", action="apply_defaults"),
+    ButtonDesc(key="men_quick_wash", name="bt17-男士快洗", icon="mdi:water", action="men_quick_wash"),
 )
 
 
@@ -59,6 +60,8 @@ class JomooButton(JomooEntity, ButtonEntity):
             await self.coordinator.client.async_disconnect()
         elif self.desc.action == "apply_defaults":
             await self.coordinator.async_apply_defaults()
+        elif self.desc.action == "men_quick_wash":
+            await self.coordinator.async_start_personal_care("men_quick_wash")
         elif self.desc.command is None:
             await self.coordinator.async_refresh_state()
         else:
