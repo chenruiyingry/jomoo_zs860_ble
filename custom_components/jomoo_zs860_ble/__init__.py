@@ -29,7 +29,7 @@ PLATFORMS: list[Platform] = [
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    client = JomooBleClient(hass, entry.data[CONF_ADDRESS], entry.options)
+    client = JomooBleClient(hass, entry.data[CONF_ADDRESS], entry.options, entry=entry)
     coordinator = JomooCoordinator(hass, client, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

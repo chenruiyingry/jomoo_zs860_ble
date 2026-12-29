@@ -20,7 +20,7 @@ GATT（BLEController 基类）:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb"
 CHARACTERISTIC_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb"
@@ -39,6 +39,12 @@ FUNC_RING_OPEN = 19
 FUNC_RING_CLOSE = 17
 FUNC_DEODORIZATION = 18
 FUNC_NIGHT_LIGHT = 25
+FUNC_REAR_WASH = 8
+FUNC_FRONT_WASH = 11
+FUNC_WARM_AIR = 4
+FUNC_MOVE = 5
+FUNC_AUTO_REAR_WASH = 12
+FUNC_AUTO_FRONT_WASH = 7
 FUNC_PARA_SETTING = 25  # doParaSetting -> startToiletFunction(25)，参数下发共用
 
 # 0x1F 系列（_set1FAction）的功能码
@@ -96,6 +102,9 @@ def build_toilet_function(
     woman_pressure: int = 1,
     clean_mode_id: int = 0,
     user_id: int = 0,
+    wash_seconds: int = 0,
+    dry_seconds: int = 0,
+    custom_preset: bool = False,
 ) -> bytes:
     """复刻 _startToiletFunction(e) 的 19 字节帧，参数可按需覆盖.
 
@@ -106,7 +115,7 @@ def build_toilet_function(
       byte[9] = wideWashLevel<<4
       byte[10]= 0
       byte[11]= windSpeed<<4
-      byte[12..15]= 清洗/烘干时长（动作命令时=0）
+      byte[12..15]= 清洗/烘干时长（小端序，一般动作默认为 0）
       byte[16]= cleanModeId | userId<<4
     """
     b6 = (
@@ -126,9 +135,10 @@ def build_toilet_function(
     b8 = ((light_sensor & 1) << 7 | (pressure & 0x7) << 4 | (air_temp & 0x7)) & 0xFF
     b9 = ((wide_wash_level & 0xF) << 4) & 0xFF
     b10 = 0
-    b11 = ((wind_speed & 0x7) << 4) & 0xFF
+    b11 = ((wind_speed & 0x7) << 4) | int(custom_preset)
     b16 = (clean_mode_id & 0xF) | ((user_id & 0xF) << 4)
-    return _build_cmd(cmd, b6, b7, b8, b9, b10, b11, 0, 0, 0, 0, b16)
+    duration = wash_seconds.to_bytes(2, "little") + dry_seconds.to_bytes(2, "little")
+    return _build_cmd(cmd, b6, b7, b8, b9, b10, b11, *duration, b16)
 
 
 def build_para_setting(
@@ -234,6 +244,11 @@ WIND_SPEED_TEXT = {1: "1档", 2: "2档", 3: "3档", 4: "4档", 5: "5档"}
 WIND_SPEED_OPTIONS = [WIND_SPEED_TEXT[i] for i in range(1, 6)]
 WIND_SPEED_REVERSE = {v: k for k, v in WIND_SPEED_TEXT.items()}
 
+CARE_IDLE = 0
+CARE_WARM_AIR = 2
+CARE_REAR_WASH = 3
+CARE_FRONT_WASH = 4
+
 WORK_STATE_TEXT = {
     0: "待机",
     1: "喷嘴清洁中",
@@ -256,6 +271,9 @@ class ToiletState:
     frame_cmd: int = 0
     work_state: int = 0
     on_seat: bool = False
+    automatic_care: bool = False
+    wash_move: bool = False
+    warm_air_move: bool = False
     cover_open: bool = False
     ring_open: bool = False
     cover_running: bool = False
@@ -266,6 +284,12 @@ class ToiletState:
     water_temp: int = 0
     air_temp: int = 0
     wind_speed: int = 1
+    nozzle_pos: int = 1
+    water_pressure: int = 1
+    woman_nozzle_pos: int = 1
+    woman_pressure: int = 1
+    wide_wash_level: int = 1
+    gesture: bool = False
     night_light: bool = False
     light_sensor: bool = False
     auto_flush: bool = False
@@ -322,6 +346,9 @@ def _bit(byte: int, shift: int) -> bool:
 FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "work_state": (233,),
     "on_seat": (233,),
+    "automatic_care": (233,),
+    "wash_move": (233,),
+    "warm_air_move": (233,),
     "cover_open": (233, 234, 226),
     "ring_open": (234, 226),
     "cover_running": (234,),
@@ -332,6 +359,12 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "water_temp": (250, 226),
     "air_temp": (250, 226),
     "wind_speed": (250,),
+    "nozzle_pos": (250, 226),
+    "water_pressure": (250, 226),
+    "woman_nozzle_pos": (250, 226),
+    "woman_pressure": (250, 226),
+    "wide_wash_level": (250,),
+    "gesture": (226,),
     "night_light": (226,),
     "light_sensor": (250, 226),
     "auto_flush": (250, 226),
@@ -359,6 +392,90 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
 }
 
 
+def _reported_settings(state: ToiletState) -> dict[str, int]:
+    return {
+        "water_temp": state.water_temp,
+        "seat_temp": state.seat_temp,
+        "air_temp": state.air_temp,
+        "wind_speed": state.wind_speed,
+        "auto_cover": state.auto_cover,
+        "auto_flush": state.auto_flush,
+        "night_light": state.night_light,
+        "gesture": state.gesture,
+        "smart_power": state.smart_power,
+        "light_sensor": state.light_sensor,
+        "nozzle_pos": state.nozzle_pos,
+        "water_pressure": state.water_pressure,
+        "wide_wash_level": state.wide_wash_level,
+    }
+
+
+def build_personal_care(action: str, state: ToiletState) -> bytes:
+    """Build the model 237373's native personal-care command from device settings."""
+    commands = {
+        "rear_wash": FUNC_REAR_WASH,
+        "front_wash": FUNC_FRONT_WASH,
+        "warm_air": FUNC_WARM_AIR,
+        "auto_rear_wash": FUNC_AUTO_REAR_WASH,
+        "auto_front_wash": FUNC_AUTO_FRONT_WASH,
+        "wash_move": FUNC_MOVE,
+        "warm_air_move": FUNC_MOVE,
+    }
+    params = _reported_settings(state)
+    if action in ("front_wash", "auto_front_wash"):
+        params.update(
+            woman_mode=True, woman_nozzle_pos=state.woman_nozzle_pos,
+            woman_pressure=state.woman_pressure, wide_wash_level=3,
+        )
+    elif action == "wash_move" and state.work_state == CARE_FRONT_WASH:
+        params.update(
+            woman_mode=True, woman_nozzle_pos=state.woman_nozzle_pos,
+            woman_pressure=state.woman_pressure,
+        )
+    elif action in ("warm_air", "warm_air_move"):
+        params["water_pressure"] = state.wind_speed
+    return build_toilet_function(commands[action], **params)
+
+
+
+def build_settings_frame(function: int, state: ToiletState, **changes: int | bool) -> bytes:
+    """Preserve reported settings in a full-length action or parameter frame."""
+    params = _reported_settings(state)
+    params.update(changes)
+    if function == FUNC_STOP:
+        return build_toilet_function(function, **params)
+    if state.work_state == CARE_WARM_AIR:
+        params["water_pressure"] = params["wind_speed"]
+    elif state.work_state == CARE_FRONT_WASH:
+        params.update(
+            woman_mode=True,
+            woman_nozzle_pos=state.woman_nozzle_pos,
+            woman_pressure=state.woman_pressure,
+        )
+    return build_toilet_function(function, **params)
+
+
+def build_care_parameter(state: ToiletState, field: str, level: int) -> bytes:
+    """Build a parameter setting frame for a nozzle position, pressure or fan speed."""
+    updated = replace(state, **{field: level})
+    params = _reported_settings(updated)
+    if field in ("woman_nozzle_pos", "woman_pressure"):
+        params.update(
+            woman_mode=True,
+            woman_nozzle_pos=updated.woman_nozzle_pos,
+            woman_pressure=updated.woman_pressure,
+        )
+    elif field == "wind_speed":
+        if state.work_state == CARE_WARM_AIR:
+            params["water_pressure"] = level
+        elif state.work_state == CARE_FRONT_WASH:
+            params.update(
+                woman_mode=True, woman_nozzle_pos=updated.woman_nozzle_pos,
+                woman_pressure=updated.woman_pressure,
+            )
+    return build_toilet_function(FUNC_PARA_SETTING, **params)
+
+
 def _parse_fa(state: ToiletState, a: bytes) -> None:
     """解析 FA(250) 帧：主参数上报（dealWithFA）。"""
     b6 = a[6]
@@ -373,6 +490,11 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
     b8 = a[8]
     state.light_sensor = _bit(b8, 7)
     state.air_temp = b8 & 0x07
+
+    state.nozzle_pos = (b7 >> 4) & 0x07
+    state.water_pressure = (b8 >> 4) & 0x07
+    state.woman_nozzle_pos = a[9] & 0x0F
+    state.woman_pressure = (a[9] >> 4) & 0x0F
 
     b10 = a[10]
     state.wind_speed = (b10 >> 4) & 0x07
@@ -394,6 +516,7 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
     state.pre_wetting = _bit(b12, 5)
 
     b13 = a[13]
+    state.wide_wash_level = max(1, b13 & 0x07)
     state.foot_sensor = _bit(b13, 5)
     state.auto_small_flush = _bit(b13, 4)
 
@@ -405,6 +528,7 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     state.auto_cover = _bit(b6, 3)
     state.auto_flush = _bit(b6, 1)
     state.night_light = _bit(b6, 0)
+    state.gesture = _bit(b6, 2)
 
     b7 = a[7]
     state.seat_temp = b7 & 0x0F
@@ -412,6 +536,11 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     b8 = a[8]
     state.light_sensor = _bit(b8, 7)
     state.air_temp = b8 & 0x07
+    state.nozzle_pos = (b7 >> 4) & 0x07
+    state.water_pressure = (b8 >> 4) & 0x07
+    if len(a) >= 12:
+        state.woman_nozzle_pos = a[9] & 0x07
+        state.woman_pressure = (a[9] >> 4) & 0x07
 
 
 def _parse_ea(state: ToiletState, a: bytes) -> None:
@@ -433,24 +562,28 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
     state.cover_open = _bit(b6, 3)
 
     # 工作状态字节（映射到简化的 work_state 枚举，见 WORK_STATE_TEXT）
-    if len(a) > 9:
+    if len(a) >= 12:
         c = a[9]
+        state.automatic_care = len(a) >= 13 and _bit(a[10], 3)
         state.nozzle_clean = c == 3
         state.replace_nozzle = c == 131
         if c == 3:
             state.work_state = 1  # 喷嘴清洁
         elif c in (16, 144):
-            state.work_state = 2  # 暖风
+            state.work_state = CARE_WARM_AIR
+            state.warm_air_move = c == 144
         elif c >> 5 & 1:
-            state.work_state = 3  # 臀洗
+            state.work_state = CARE_REAR_WASH
+            state.wash_move = _bit(c, 7)
         elif c >> 6 & 1:
-            state.work_state = 4  # 妇洗
+            state.work_state = CARE_FRONT_WASH
+            state.wash_move = _bit(c, 7)
         elif c >> 5 & 0x02 and not (c >> 5 & 1):
             state.work_state = 5  # 助便洗（U 位）
         # 其余（1/2 停止待机等）保持 0 = 待机
 
     # 自清洁开关（E9 e[11] bit0，帧足够长时才有）
-    if len(a) > 11:
+    if len(a) >= 14:
         state.self_clean = _bit(a[11], 0)
 
     # 故障字节
@@ -459,12 +592,25 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
     state.fault = bool((b7 & 0xFC) | b8)  # 排除着座/盖板位，只看故障位
 
 
+# Each parsed payload must fit before the checksum and end marker.
+_MIN_REPORT_LENGTH = {0xFA: 16, 0xE2: 12, 0xEA: 9, 0xE9: 11}
+
+
 def parse_frame(frame: bytes) -> ToiletState | None:
-    """解析 notify 上报帧。根据功能码（byte[5]）分发到对应解析器。"""
-    if len(frame) < 8 or frame[0] != 0xF3 or frame[1] != 0xF4 or frame[-1] != 0xFC:
+    """Validate and parse a complete notification from the toilet."""
+    if (
+        len(frame) < 8
+        or frame[:2] != b"\xf3\xf4"
+        or frame[-1] != 0xFC
+        or frame[3] != TOILET_ADDRESS
+        or frame[2] != len(frame) - 4
+        or frame[-2] != _checksum(frame)
+    ):
         return None
 
     cmd = frame[5]
+    if len(frame) < _MIN_REPORT_LENGTH.get(cmd, 8):
+        return None
     state = ToiletState(valid=True, frame_cmd=cmd)
 
     if cmd == 250:  # FA

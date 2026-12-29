@@ -39,6 +39,10 @@ BINARY_SENSORS: tuple[BinaryDesc, ...] = (
                device_class=None, read="flushing"),
     BinaryDesc(key="fault", name="故障", icon="mdi:alert",
                device_class=BinarySensorDeviceClass.PROBLEM, read="fault"),
+    BinaryDesc(key="wash_move", name="移动喷洗状态", icon="mdi:swap-horizontal",
+               device_class=None, read="wash_move"),
+    BinaryDesc(key="warm_air_move", name="暖风移动状态", icon="mdi:weather-windy",
+               device_class=None, read="warm_air_move"),
 )
 
 

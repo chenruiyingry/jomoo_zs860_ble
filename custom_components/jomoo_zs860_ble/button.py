@@ -21,6 +21,7 @@ class ButtonDesc:
     icon: str
     command: str | None = None  # None = 仅刷新状态
     action: str | None = None  # "connect" / "disconnect" / "apply_defaults"
+    personal_care: str | None = None
 
 
 BUTTONS: tuple[ButtonDesc, ...] = (
@@ -37,6 +38,18 @@ BUTTONS: tuple[ButtonDesc, ...] = (
     ButtonDesc(key="stop", name="bt11-停止", icon="mdi:stop", command="stop"),
     ButtonDesc(key="refresh", name="bt12-刷新状态", icon="mdi:refresh", command=None),
     ButtonDesc(key="apply_defaults", name="bt13-恢复默认值", icon="mdi:restore", action="apply_defaults"),
+    ButtonDesc(key="rear_wash", name="bt14-臀洗", icon="mdi:water", personal_care="rear_wash"),
+    ButtonDesc(key="front_wash", name="bt15-妇洗", icon="mdi:water-outline", personal_care="front_wash"),
+    ButtonDesc(key="warm_air", name="bt16-暖风", icon="mdi:weather-windy", personal_care="warm_air"),
+    # bt17 曾用于男士快洗，保留编号空缺以避免复用既有实体名称。
+    ButtonDesc(key="wash_move", name="bt18-移动喷洗", icon="mdi:swap-horizontal",
+               personal_care="wash_move"),
+    ButtonDesc(key="warm_air_move", name="bt19-暖风移动", icon="mdi:weather-windy",
+               personal_care="warm_air_move"),
+    ButtonDesc(key="auto_rear_wash", name="bt20-自动臀洗", icon="mdi:water",
+               personal_care="auto_rear_wash"),
+    ButtonDesc(key="auto_front_wash", name="bt21-自动妇洗", icon="mdi:water-outline",
+               personal_care="auto_front_wash"),
 )
 
 
@@ -59,6 +72,8 @@ class JomooButton(JomooEntity, ButtonEntity):
             await self.coordinator.client.async_disconnect()
         elif self.desc.action == "apply_defaults":
             await self.coordinator.async_apply_defaults()
+        elif self.desc.personal_care is not None:
+            await self.coordinator.async_start_personal_care(self.desc.personal_care)
         elif self.desc.command is None:
             await self.coordinator.async_refresh_state()
         else:

@@ -34,26 +34,12 @@ from .protocol import (
     AIR_TEMP_REVERSE,
     COMMANDS,
     FRAME_FIELDS,
+    FUNC_PARA_SETTING,
     SEAT_TEMP_REVERSE,
     ToiletState,
     WATER_TEMP_REVERSE,
     WIND_SPEED_REVERSE,
-    build_para_setting,
-    build_toilet_function,
 )
-
-# 走 19 字节参数帧的开关/档位字段，供下发时从已知状态里取值
-_PARA_FIELDS = (
-    "water_temp",
-    "seat_temp",
-    "air_temp",
-    "wind_speed",
-    "auto_cover",
-    "auto_flush",
-    "night_light",
-    "light_sensor",
-)
-
 
 class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
     """无轮询：按策略连接，接收通知并在连接后主动刷新状态."""
@@ -166,16 +152,6 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
                 return val
         return default
 
-    def _known_int(self, field: str, default: int = 0) -> int:
-        val = self._known(field, default)
-        # 注意：布尔转 0/1，其余（含整数档位 2~5）保留原值。
-        # 之前的三元表达式 `1 if val else 0 if isinstance(val,bool) else int(val)`
-        # 会把所有非零整数（档位 2/3/4/5）误判为真并返回 1，导致调节某个档位时
-        # 把其他档位重置成「低温(1)」、风速重置成 1 档。
-        if isinstance(val, bool):
-            return 1 if val else 0
-        return int(val)
-
     # ---- 命令下发 ----
     async def async_send(
         self,
@@ -184,36 +160,33 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
         optimistic_value: Any = None,
     ) -> None:
         """下发语义命令，并后台尽力刷新一次真实状态."""
+        frame = COMMANDS[command]
+        if len(frame) == 19:
+            await self.client.async_send_settings(frame[5])
+        else:
+            await self.client.async_send(frame)
+
         if optimistic_key is not None:
             self.optimistic[optimistic_key] = optimistic_value
             self.async_update_listeners()
+        self.hass.async_create_task(self.async_refresh_state())
 
-        await self.client.async_send(COMMANDS[command])
+    async def async_start_personal_care(self, action: str) -> None:
+        """Start only after the toilet freshly reports settings and an occupied seat."""
+        await self.client.async_start_personal_care(action)
+        self.hass.async_create_task(self.async_refresh_state())
+
+    async def async_set_care_parameter(self, field: str, level: int) -> None:
+        await self.client.async_set_care_parameter(field, level)
         self.hass.async_create_task(self.async_refresh_state())
 
     async def async_send_temperature(self, frame_field: str, level: int) -> None:
-        """下发档位调整（座温/水温/风温/风速），带上当前其他档位避免被重置.
+        """下发单项档位，同时保留马桶上报的其他设置。"""
+        if frame_field == "wind_speed":
+            await self.async_set_care_parameter(frame_field, level)
+            return
 
-        关键：发帧前必须确保读到真实状态（其他档位的真实值），
-        否则 fallback 默认值会把其他档位重置成常温/1档。
-        与小程序一致——小程序内存里始终维护所有档位最新值，发帧时全量带上。
-        """
-        # 若尚未读到真实状态，先查一次，确保其他档位取的是真实值而非默认值
-        if self.data is None or not self.data.valid:
-            await self.async_refresh_state()
-
-        # 从「真实上报」里取其他档位；若仍无有效状态，则只用乐观值兜底，
-        # 绝不写入会误重置其他档位的默认值。
-        params: dict[str, Any] = {
-            "water_temp": self._known_int("water_temp", 0),
-            "seat_temp": self._known_int("seat_temp", 0),
-            "air_temp": self._known_int("air_temp", 0),
-            "wind_speed": self._known_int("wind_speed", 1),
-        }
-        params[frame_field] = level
-
-        frame = build_para_setting(**params)
-        await self.client.async_send(frame)
+        await self.client.async_send_settings(FUNC_PARA_SETTING, **{frame_field: level})
         self.optimistic[frame_field] = level
         self.async_update_listeners()
         self.hass.async_create_task(self.async_refresh_state())
@@ -222,17 +195,13 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
         self, switch_field: str, value: bool, optimistic_key: str
     ) -> None:
         """下发走 19 字节参数帧的开关，带上当前已知状态避免重置其他设置."""
-        kw: dict[str, Any] = {f: self._known_int(f, 0) for f in _PARA_FIELDS}
-
-        if switch_field in ("auto_temp", "auto_deodorization"):
-            # 四季温感/铂金除臭：开/关都发同一功能码（2 / 18），参数帧不含这两个开关位
-            func = 2 if switch_field == "auto_temp" else 18
-            frame = build_toilet_function(func, **kw)
+        if switch_field == "auto_temp":
+            await self.client.async_send_settings(2, toggle=("auto_temp", value))
+        elif switch_field == "auto_deodorization":
+            # 铂金除臭：开关共用功能码 18。
+            await self.client.async_send_settings(18)
         else:
-            kw[switch_field] = 1 if value else 0
-            frame = build_toilet_function(25, **kw)
-
-        await self.client.async_send(frame)
+            await self.client.async_send_settings(FUNC_PARA_SETTING, **{switch_field: value})
         self.optimistic[optimistic_key] = value
         self.async_update_listeners()
         self.hass.async_create_task(self.async_refresh_state())
@@ -272,18 +241,8 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
             if lv is not None:
                 params[field] = lv
 
-        # 若存在「不修改」的档位，发帧前必须先读到真实状态，用真实值补齐，
-        # 否则 build_para_setting 会用默认值(0/1)把「不修改」的档位重置掉。
-        if params and len(params) < len(level_map):
-            if self.data is None or not self.data.valid:
-                await self.async_refresh_state()
-            for _conf_key, _reverse, field in level_map:
-                if field not in params:
-                    params[field] = self._known_int(field, 0 if field != "wind_speed" else 1)
-
         if params:
-            frame = build_para_setting(**params)
-            await self.client.async_send(frame)
+            await self.client.async_send_settings(FUNC_PARA_SETTING, **params)
             # 乐观更新，让页面立即反映恢复后的档位
             self.optimistic.update(params)
             self.async_update_listeners()

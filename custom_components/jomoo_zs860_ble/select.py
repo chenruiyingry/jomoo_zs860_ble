@@ -35,7 +35,6 @@ from .protocol import (
     WIND_SPEED_REVERSE,
     WIND_SPEED_TEXT,
     ToiletState,
-    build_para_setting,
 )
 
 
@@ -52,7 +51,12 @@ class SelectDesc:
     attr: str
     # 该档位在参数帧里的字段名
     frame_field: str
+    care_parameter: bool = False
 
+
+CARE_LEVEL_TEXT = {level: f"{level}档" for level in range(1, 6)}
+CARE_LEVEL_OPTIONS = tuple(CARE_LEVEL_TEXT.values())
+CARE_LEVEL_REVERSE = {name: level for level, name in CARE_LEVEL_TEXT.items()}
 
 SELECTS: tuple[SelectDesc, ...] = (
     SelectDesc(key="seat_temp", name="sel01-座温", icon="mdi:seat",
@@ -67,6 +71,18 @@ SELECTS: tuple[SelectDesc, ...] = (
     SelectDesc(key="wind_speed", name="sel04-风速", icon="mdi:fan",
                options=WIND_SPEED_OPTIONS, reverse=WIND_SPEED_REVERSE, text_map=WIND_SPEED_TEXT,
                attr="wind_speed", frame_field="wind_speed"),
+    SelectDesc(key="rear_nozzle_pos", name="sel06-臀洗喷嘴位置", icon="mdi:arrow-expand-horizontal",
+               options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
+               attr="nozzle_pos", frame_field="nozzle_pos", care_parameter=True),
+    SelectDesc(key="rear_water_pressure", name="sel07-臀洗水压", icon="mdi:gauge",
+               options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
+               attr="water_pressure", frame_field="water_pressure", care_parameter=True),
+    SelectDesc(key="front_nozzle_pos", name="sel08-妇洗喷嘴位置", icon="mdi:arrow-expand-horizontal",
+               options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
+               attr="woman_nozzle_pos", frame_field="woman_nozzle_pos", care_parameter=True),
+    SelectDesc(key="front_water_pressure", name="sel09-妇洗水压", icon="mdi:gauge",
+               options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
+               attr="woman_pressure", frame_field="woman_pressure", care_parameter=True),
 )
 
 
@@ -96,7 +112,10 @@ class JomooSelect(JomooEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         level = self.desc.reverse[option]
-        await self.coordinator.async_send_temperature(self.desc.frame_field, level)
+        if self.desc.care_parameter:
+            await self.coordinator.async_set_care_parameter(self.desc.frame_field, level)
+        else:
+            await self.coordinator.async_send_temperature(self.desc.frame_field, level)
 
 
 class JomooConnModeSelect(JomooEntity, SelectEntity):

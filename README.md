@@ -1,25 +1,26 @@
 # 九牧 ZS860 智能马桶 Home Assistant 集成
 
-通过蓝牙 BLE 把九牧 **ZS860** 智能马桶接入 Home Assistant。本集成是在原作者
-[`@sxz799`](https://github.com/sxz799) 的 [`jomoo_sq9650_ble`](https://github.com/sxz799/jomoo_sq9650_ble)
-基础上二次开发而来，针对 ZS860 使用的一套**不同的私有 BLE 协议**（`bleProtocol = 0`，帧头 `F3 F4`）做了适配，
-并修复了若干开关、档位相关的 bug，形成当前可用的 `jomoo_zs860_ble` 集成。
+通过 BLE 将九牧 **ZS860** 接入 Home Assistant。本兼容分支基于上游 v0.3.1，
+保留现有温控、风速实体和按钮编号，适用于设备 `JOMOO_SMART_237373`。
 
 > **项目来源与原作者声明（务必保留）**
 >
-> 本项目基于原作者 **[@sxz799](https://github.com/sxz799)** 的
-> **[`jomoo_sq9650_ble`](https://github.com/sxz799/jomoo_sq9650_ble)**（MIT 协议）二次开发；
-> 该项目又源自 **[@caokang1997](https://github.com/caokang1997)** 的
-> **[`JMGatt_client`](https://github.com/caokang1997/JMGatt_client)**。
-> 在此对原作者与原始项目致以感谢，其版权与许可声明见 `LICENSE`。
+> - 直接上游为 [@wylc12138 的 jomoo_zs860_ble](https://github.com/wylc12138/jomoo_zs860_ble)（MIT）。
+>   本分支基于 [v0.3.1](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v0.3.1)，
+>   参考 [v1.0.0](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v1.0.0) 移植了蓝牙重连、回包校验和四季温感防重复切换。
+> - 上游基于 [@sxz799 的 jomoo_sq9650_ble](https://github.com/sxz799/jomoo_sq9650_ble)（MIT）二次开发。
+> - 更早的源码来源为 [@caokang1997 的 JMGatt_client](https://github.com/caokang1997/JMGatt_client)。
 >
-> **与原项目的关系**
->
-> - 原项目面向九牧 **SQ9650**（帧头 `FC`，`bleProtocol = 1`）。
-> - 本项目面向九牧 **ZS860**（设备名 `JOMOO_SMART_237373`，`bleProtocol = 0`，帧头 `F3 F4`），
->   集成域名为 `jomoo_zs860_ble`，与原项目 `jomoo_sq9650_ble` 并存，互不冲突。
-> - 仓库内保留了原项目的 `custom_components/jomoo_sq9650_ble/`（只读参考）以及九牧微信小程序
->   反编译源码 `OUTPUT/`（仅作协议逆向参考，不参与运行）。
+> 感谢上游维护者和原作者。版权及许可见 [LICENSE](LICENSE)。
+> 原项目说明保留在 [README_SQ9650.md](README_SQ9650.md)，`OUTPUT/` 仅供协议参考。
+
+## 兼容分支 v0.4.0
+
+- 保留 `select` 和 `fan` 实体，已有的温度、风速实体引用可继续使用。
+- 新增臀洗、妇洗、暖风、移动喷洗、暖风移动、自动臀洗和自动妇洗。
+- 清洗和暖风启动前检查最新着座回报。停止继续使用 `bt11`。
+- 完整参数写入保留未修改的自动冲刷、智能夜灯和档位。普通全量写入要求一次查询内取得有效 E2 和 FA。
+- 蓝牙重连由 HA 配置条目管理。四季温感已达到目标状态时跳过切换。
 
 > **声明**：本项目为个人独立开发的第三方项目，**非九牧官方产品**，与九牧（JOMOO）品牌及其关联公司
 > （官网：<https://m.jomoo.com.cn/>）不存在隶属、代理、合作、赞助或授权关系，亦未获得其认可或背书。
@@ -30,7 +31,6 @@
 > （以厂商条款为准）；涉及水、电的卫浴设备请确保安装与操作符合安全规范。使用即表示你已自行评估并
 > 承担全部风险，作者不承担任何直接或间接责任。
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=wylc12138&repository=jomoo_zs860_ble&category=integration)
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=jomoo_zs860_ble)
 
 
@@ -54,7 +54,7 @@
 ## 一、项目结构
 
 ```
-jomoo_sq9650_ble/                         # 仓库根目录（沿用原项目名）
+jomoo_zs860_ble/                          # 仓库根目录
 ├── custom_components/
 │   ├── jomoo_zs860_ble/                  # 本集成（ZS860，当前开发目标）
 │   │   ├── __init__.py         # 集成入口 / 平台注册
@@ -73,12 +73,11 @@ jomoo_sq9650_ble/                         # 仓库根目录（沿用原项目名
 │   │   ├── sensor.py           # 工作状态 + 档位文本传感器
 │   │   ├── brand/              # 集成图标
 │   │   └── translations/       # 配置流程多语言（en.json / zh-Hans.json）
-│   └── jomoo_sq9650_ble/                 # 原项目集成（只读参考）
 ├── OUTPUT/                     # 九牧微信小程序反编译源码（仅作协议参考，保留）
 ├── .github/workflows/          # hassfest 与 HACS Action 校验
 ├── hacs.json                   # Marketplace / HACS 安装清单
 ├── LICENSE                     # MIT
-├── README.md                   # 本文件（ZS860 项目说明；HACS 在线安装见下文）
+├── README.md                   # 本文件（ZS860 项目说明和安装步骤）
 ├── README_SQ9650.md             # 原项目（SQ9650）描述文档（保留）
 └── ZS860_协议解析与抓包指引.md  # ZS860 协议逆向 + 抓包验证指引
 ```
@@ -119,6 +118,11 @@ jomoo_sq9650_ble/                         # 仓库根目录（沿用原项目名
 | `bt11-停止` | 停止当前动作 |
 | `bt12-刷新状态` | 手动查询一次状态 |
 | `bt13-恢复默认值` | 一键下发「选项」页配置的默认档位与开关 |
+| `bt14-臀洗` / `bt15-妇洗` / `bt16-暖风` | 启动单项功能，要求设备报告已着座 |
+| `bt18-移动喷洗` / `bt19-暖风移动` | 在对应单项模式运行时发出移动指令 |
+| `bt20-自动臀洗` / `bt21-自动妇洗` | 启动马桶原生清洗与暖风组合 |
+
+`bt17` 保留为空号。
 
 ### 开关（switch）
 
@@ -150,6 +154,8 @@ jomoo_sq9650_ble/                         # 仓库根目录（沿用原项目名
 | `sel03-风温` | 常温 / 偏低 / 标准 / 偏高 / 最高 |
 | `sel04-风速` | 1档 / 2档 / 3档 / 4档 / 5档 |
 | `sel05-连接模式` | 空闲自动断开 / 保持常连 / 定时连接 |
+| `sel06-臀洗喷嘴位置` / `sel07-臀洗水压` | 1–5 档 |
+| `sel08-妇洗喷嘴位置` / `sel09-妇洗水压` | 1–5 档 |
 
 ### 数字（number）
 
@@ -224,19 +230,11 @@ jomoo_sq9650_ble/                         # 仓库根目录（沿用原项目名
 
 ## 五、安装
 
-### 方式一：HACS 在线安装（推荐）
+### 安装兼容分支
 
-1. 确保已安装 [HACS](https://hacs.xyz/)。
-2. 在 HACS 中点击右上角「自定义存储库」，粘贴本仓库地址
-   `https://github.com/wylc12138/jomoo_zs860_ble`，类别选择「集成（Integration）」，点击添加。
-   也可以直接点击本文顶部的 Home Assistant 徽章跳转添加。
-3. 在 HACS 中搜索 `JOMOO Smart Toilet (ZS860)`，点击「下载」安装。
-4. 重启 Home Assistant。
-
-### 方式二：手动安装
-
-1. 把 `custom_components/jomoo_zs860_ble/` 目录复制到 HA 配置目录的 `custom_components/` 下。
-2. 重启 Home Assistant。
+1. 下载 [ha-compatible 分支源码](https://github.com/chenruiyingry/jomoo_zs860_ble/archive/refs/heads/ha-compatible.zip)。
+2. 备份现有集成目录，再将源码中的 `custom_components/jomoo_zs860_ble/` 复制到 HA 配置目录的 `custom_components/` 下。
+3. 重启 Home Assistant，确认集成加载。
 
 ### 添加集成
 
@@ -337,7 +335,9 @@ ZS860 使用 `bleProtocol = 0` 的协议（对应小程序 `toilet/ToiletControl
 
 许可证：[MIT](LICENSE)（保留原作者版权，并追加本项目的版权声明）。
 
-**原作者与原始项目**（本项目的直接基础）：
+**直接上游**为 [@wylc12138 的 jomoo_zs860_ble](https://github.com/wylc12138/jomoo_zs860_ble)。
+
+**原作者与原始项目**（直接上游的基础）
 
 - 原作者：**[@sxz799](https://github.com/sxz799)**
 - 原始项目：**[jomoo_sq9650_ble](https://github.com/sxz799/jomoo_sq9650_ble)**
