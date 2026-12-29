@@ -25,6 +25,8 @@ from .protocol import (
     AIR_TEMP_OPTIONS,
     AIR_TEMP_REVERSE,
     AIR_TEMP_TEXT,
+    BRUSH_FOAM_REVERSE,
+    BRUSH_FOAM_TEXT,
     SEAT_TEMP_OPTIONS,
     SEAT_TEMP_REVERSE,
     SEAT_TEMP_TEXT,
@@ -91,7 +93,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator: JomooCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(JomooSelect(coordinator, desc) for desc in SELECTS)
-    async_add_entities([JomooConnModeSelect(coordinator)])
+    async_add_entities([JomooConnModeSelect(coordinator), JomooBrushFoamSelect(coordinator)])
 
 
 class JomooSelect(JomooEntity, SelectEntity):
@@ -116,6 +118,24 @@ class JomooSelect(JomooEntity, SelectEntity):
             await self.coordinator.async_set_care_parameter(self.desc.frame_field, level)
         else:
             await self.coordinator.async_send_temperature(self.desc.frame_field, level)
+
+
+class JomooBrushFoamSelect(JomooEntity, SelectEntity):
+    """Display the brush foam level reported by the device."""
+
+    def __init__(self, coordinator: JomooCoordinator) -> None:
+        super().__init__(coordinator, "brush_foam", "sel10-刷圈发泡档位", "mdi:chart-bubble")
+        self._attr_options = list(BRUSH_FOAM_REVERSE)
+
+    @property
+    def current_option(self) -> str | None:
+        state = self.state_obj
+        if state is None or not state.valid or state.brush_foam_level is None:
+            return None
+        return BRUSH_FOAM_TEXT.get(state.brush_foam_level)
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.client.async_set_brush_foam_level(BRUSH_FOAM_REVERSE[option])
 
 
 class JomooConnModeSelect(JomooEntity, SelectEntity):

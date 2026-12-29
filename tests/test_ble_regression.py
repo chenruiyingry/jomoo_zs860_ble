@@ -176,6 +176,37 @@ class Tests(IsolatedAsyncioTestCase):
             with self.assertRaises(HomeAssistantError):
                 await self.c.async_start_personal_care("auto_rear_wash")
         self.assertTrue(all(f==QUERY for f in self.writes))
+    async def test_brush_foam_write_reads_actual_e2_level(self):
+        for level in (6, 9):
+            self.writes.clear()
+            self.responses = [(FA_ON, report(0xe2, 0x4f, 0x32, 0xd3, 0x24, level))]
+            await self.c.async_set_brush_foam_level(level)
+            command, query = self.writes
+            self.assertEqual(command[5:-2], bytes([0x1f, 32, 128, level]))
+            self.assertEqual(query, QUERY)
+            self.assertEqual(self.c.state.brush_foam_level, level)
+
+    async def test_brush_foam_mismatched_report_keeps_actual_level(self):
+        self.responses = [(E2,)]
+        with self.assertRaisesRegex(HomeAssistantError, "与所选档位不一致"):
+            await self.c.async_set_brush_foam_level(6)
+        self.assertEqual(self.c.state.brush_foam_level, 9)
+
+    async def test_brush_foam_missing_field_cannot_confirm_cached_level(self):
+        self.c._handle_notify(None, bytearray(E2))
+        short_e2 = report(0xe2, 0x4f, 0x32, 0xd3, 0x24)
+        self.assertIsNone(p.parse_frame(short_e2).brush_foam_level)
+        self.responses = [(FA_ON, short_e2), (short_e2,)]
+        with self.assertRaisesRegex(HomeAssistantError, "未收到刷圈发泡档位回报"):
+            await self.c.async_set_brush_foam_level(9)
+        self.assertEqual(self.c.state.brush_foam_level, 9)
+        self.assertEqual(self.writes[1:], [QUERY, QUERY])
+
+    async def test_brush_foam_rejects_unsupported_level_before_writing(self):
+        with self.assertRaises(ValueError):
+            await self.c.async_set_brush_foam_level(7)
+        self.assertEqual(self.writes, [])
+
     async def test_movement_switch_uses_current_mode_to_return_to_fixed(self):
         for movement, fixed, moving, function in (
             ("wash_move", 0x20, 0xa0, 0x08),

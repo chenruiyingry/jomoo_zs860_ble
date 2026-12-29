@@ -81,6 +81,17 @@ def _build_1f(sub: int, val: int) -> bytes:
     return _build_cmd(FUNC_1F, sub, val)
 
 
+BRUSH_FOAM_TEXT = {6: "6档", 9: "9档"}
+BRUSH_FOAM_REVERSE = {label: level for level, label in BRUSH_FOAM_TEXT.items()}
+
+
+def build_brush_foam_setting(level: int) -> bytes:
+    """Set brush-ring foam with the dedicated 0x1F command."""
+    if level not in BRUSH_FOAM_TEXT:
+        raise ValueError(f"Unsupported brush foam level: {level}")
+    return _build_cmd(FUNC_1F, 32, 128, level)
+
+
 # ---- 19 字节完整参数帧（_startToiletFunction）----
 def build_toilet_function(
     cmd: int,
@@ -273,6 +284,7 @@ class ToiletState:
     frame_cmd 标记本帧来源功能码，供合并时判断哪些字段可信。
     """
 
+    brush_foam_level: int | None = None
     valid: bool = False
     frame_cmd: int = 0
     work_state: int = 0
@@ -351,6 +363,7 @@ def _bit(byte: int, shift: int) -> bool:
 # 每个字段由哪些帧上报（功能码），供状态合并时判断新帧是否可信覆盖
 # 250=FA, 226=E2, 234=EA, 233=E9
 FRAME_FIELDS: dict[str, tuple[int, ...]] = {
+    "brush_foam_level": (226,),
     "work_state": (233,),
     "on_seat": (233,),
     "automatic_care": (233,),
@@ -549,6 +562,8 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     if len(a) >= 12:
         state.woman_nozzle_pos = a[9] & 0x07
         state.woman_pressure = (a[9] >> 4) & 0x07
+    if len(a) >= 13:
+        state.brush_foam_level = a[10]
 
 
 def _parse_ea(state: ToiletState, a: bytes) -> None:

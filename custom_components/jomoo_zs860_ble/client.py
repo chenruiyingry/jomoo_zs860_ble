@@ -75,6 +75,7 @@ from .protocol import (
     FRAME_FIELDS,
     FUNC_STOP,
     ToiletState,
+    build_brush_foam_setting,
     build_care_parameter,
     build_personal_care,
     build_settings_frame,
@@ -129,6 +130,7 @@ class JomooBleClient:
         self._state_event = asyncio.Event()
         self._parameter_report = asyncio.Event()
         self._basic_settings_report = asyncio.Event()
+        self._brush_foam_report = asyncio.Event()
         self._settings_seen: set[int] = set()
         self._occupancy_report = asyncio.Event()
         self._idle_unsub: Callable[[], None] | None = None
@@ -498,6 +500,18 @@ class JomooBleClient:
                 return
             await self._write_locked(client, build_settings_frame(function, state, **changes))
 
+    async def async_set_brush_foam_level(self, level: int) -> None:
+        """Write the foam setting and confirm it from a fresh E2 report."""
+        frame = build_brush_foam_setting(level)
+        async with self._lock:
+            client = await self._connected_client()
+            await self._write_locked(client, frame)
+            state = await self._query_locked(client, brush_foam=True)
+            if state is None:
+                raise HomeAssistantError("未收到刷圈发泡档位回报，请刷新状态后确认")
+            if state.brush_foam_level != level:
+                raise HomeAssistantError("马桶回报的刷圈发泡档位与所选档位不一致")
+
     async def async_start_personal_care(self, action: str) -> None:
         async with self._lock:
             await self._start_personal_care(action)
@@ -585,7 +599,7 @@ class JomooBleClient:
 
     async def _query_locked(
         self, client: BleakClient, timeout: float = STATE_TIMEOUT, *,
-        personal_care: bool = False, settings: bool = False,
+        personal_care: bool = False, settings: bool = False, brush_foam: bool = False,
     ) -> ToiletState | None:
         needs_settings = settings or personal_care
         for _ in range(2):
@@ -597,6 +611,8 @@ class JomooBleClient:
                 self._basic_settings_report.clear()
             if personal_care:
                 self._occupancy_report.clear()
+            if brush_foam:
+                self._brush_foam_report.clear()
             try:
                 await client.write_gatt_char(
                     CHARACTERISTIC_UUID, COMMANDS["query_state"], response=False
@@ -608,7 +624,9 @@ class JomooBleClient:
             self._schedule_idle_disconnect()
             try:
                 await asyncio.wait_for(
-                    self._wait_for_reports(needs_settings, personal_care), timeout
+                    self._brush_foam_report.wait() if brush_foam else
+                    self._wait_for_reports(needs_settings, personal_care),
+                    timeout,
                 )
             except asyncio.TimeoutError:
                 continue
@@ -623,6 +641,7 @@ class JomooBleClient:
         self._state_event.set()
         self._parameter_report.set()
         self._basic_settings_report.set()
+        self._brush_foam_report.set()
         self._occupancy_report.set()
 
     async def _wait_for_reports(self, settings: bool, occupancy: bool) -> None:
@@ -949,6 +968,8 @@ class JomooBleClient:
         elif state.frame_cmd == 226 and len(raw) >= 12:
             self._basic_settings_report.set()
             self._settings_seen.add(226)
+            if state.brush_foam_level is not None:
+                self._brush_foam_report.set()
         elif state.frame_cmd == 233 and len(raw) >= 13:
             self._occupancy_report.set()
         if self.on_state is not None:
@@ -966,7 +987,9 @@ class JomooBleClient:
         cmd = new.frame_cmd
         for field_name, frame_cmds in FRAME_FIELDS.items():
             if cmd in frame_cmds:
-                setattr(merged, field_name, getattr(new, field_name))
+                value = getattr(new, field_name)
+                if field_name != "brush_foam_level" or value is not None:
+                    setattr(merged, field_name, value)
         merged.valid = True
         merged.frame_cmd = cmd
         if cmd == 233:
