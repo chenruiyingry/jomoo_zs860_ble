@@ -29,15 +29,7 @@ BLE_ADDRESS = 0x92  # 146
 TOILET_ADDRESS = 0x21  # 33
 BROAD_ADDRESS = 0x00
 
-# 19 字节动作/参数帧（_startToiletFunction）的功能码
-FUNC_FLUSH_LARGE = 14
-FUNC_FLUSH_SMALL = 15
-FUNC_STOP = 0
-FUNC_COVER_OPEN = 19
-FUNC_COVER_CLOSE = 16
-FUNC_RING_OPEN = 19
-FUNC_RING_CLOSE = 17
-FUNC_DEODORIZATION = 18
+# 19 字节命令只保存功能码，必须在查询设备参数后才能构帧。
 FUNC_DRY = 4
 FUNC_MOVING_WASH = 5
 FUNC_AUTO_WOMAN_WASH = 7
@@ -45,11 +37,22 @@ FUNC_HIP_WASH = 8
 FUNC_DEFECATION_WASH = 10
 FUNC_WOMAN_WASH = 11
 FUNC_AUTO_HIP_WASH = 12
-FUNC_NIGHT_LIGHT = 25
-FUNC_PARA_SETTING = 25  # doParaSetting -> startToiletFunction(25)，参数下发共用
-
-# 0x1F 系列（_set1FAction）的功能码
+FUNC_STOP = 0
+FUNC_PARA_SETTING = 0x19
 FUNC_1F = 0x1F
+FUNCTIONS = {
+    "flush_large": 14,
+    "flush_small": 15,
+    "stop": FUNC_STOP,
+    "cover_open": 17,  # 只打开盖板，座圈落下
+    "cover_close": 16,
+    "ring_open": 19,  # 同时打开盖板和座圈
+    "ring_close": 17,
+    "deodorization": 18,
+    "nozzle_clean_on": 9,
+    "replace_nozzle_on": 22,
+}
+
 
 # 标准清洗模式功能码及其喷嘴类型（妇洗使用独立喷嘴/水压参数）。
 WASH_MODE_FUNCTIONS: dict[str, tuple[int, bool]] = {
@@ -66,7 +69,7 @@ BRUSH_FOAM_TEXT = {6: "6档", 9: "9档"}
 BRUSH_FOAM_REVERSE = {label: value for value, label in BRUSH_FOAM_TEXT.items()}
 
 
-def _checksum(frame: bytearray) -> int:
+def _checksum(frame: bytes | bytearray) -> int:
     """sum(frame[2 .. len-3]) & 0xFF，对应 BLEController.calculateChecksum.
 
     JS: for (n=2; n < byteLength-2; n++) sum += byte[n]，即不含最后两个字节（校验+帧尾）。
@@ -95,86 +98,45 @@ def _build_1f(sub: int, val: int) -> bytes:
     return _build_cmd(FUNC_1F, sub, val)
 
 
-# ---- 19 字节完整参数帧（_startToiletFunction）----
 def build_toilet_function(
-    cmd: int,
-    *,
-    water_temp: int = 0,
-    seat_temp: int = 0,
-    air_temp: int = 0,
-    wind_speed: int = 1,
-    auto_cover: int = 0,
-    auto_flush: int = 0,
-    night_light: int = 0,
-    gesture: int = 0,
-    smart_power: int = 0,
-    light_sensor: int = 0,
-    nozzle_pos: int = 1,
-    water_pressure: int = 1,
-    wide_wash_level: int = 1,
-    woman_mode: bool = False,
-    woman_nozzle_pos: int = 1,
-    woman_pressure: int = 1,
-    clean_mode_id: int = 0,
-    user_id: int = 0,
+    cmd: int, state: ToiletState, *, woman_mode: bool = False
 ) -> bytes:
-    """复刻 _startToiletFunction(e) 的 19 字节帧，参数可按需覆盖.
+    """将完整的设备参数编码为动作/设置帧。缺失值和设备上报的 0 必须区分。"""
+    position = state.woman_nozzle_position if woman_mode else state.hip_nozzle_position
+    pressure = state.woman_water_pressure if woman_mode else state.hip_water_pressure
+    if (
+        state.water_temp is None
+        or state.seat_temp is None
+        or state.air_temp is None
+        or state.wind_speed is None
+        or position is None
+        or pressure is None
+        or state.wide_wash_level is None
+        or state.auto_cover is None
+        or state.gesture is None
+        or state.auto_flush is None
+        or state.night_light is None
+        or state.smart_power is None
+        or state.light_sensor is None
+    ):
+        raise ValueError("Incomplete toilet parameters")
+    if position > 7 or pressure > 7:
+        # FA 妇洗字段占 4 位，下行各只有 3 位，最高位为节电/光感开关。
+        raise ValueError("Nozzle position or pressure exceeds the control field")
 
-    字段位（与小程序一致）:
-      byte[6] = waterTemp<<4 | autoCover<<3 | gesture<<2 | autoFlush<<1 | nightLight
-      byte[7] = smartPower<<7 | (woman?womanNozzlePos:nozzlePos)<<4 | seatTemp
-      byte[8] = lightSensor<<7 | (woman?womanPressure:waterPressure)<<4 | airTemp
-      byte[9] = wideWashLevel<<4
-      byte[10]= 0
-      byte[11]= windSpeed<<4
-      byte[12..15]= 清洗/烘干时长（动作命令时=0）
-      byte[16]= cleanModeId | userId<<4
-    """
     b6 = (
-        (water_temp & 0x7) << 4
-        | (auto_cover & 1) << 3
-        | (gesture & 1) << 2
-        | (auto_flush & 1) << 1
-        | (night_light & 1)
-    ) & 0xFF
-    if woman_mode:
-        pos = woman_nozzle_pos & 0x7
-        pressure = woman_pressure & 0x7
-    else:
-        pos = nozzle_pos & 0x7
-        pressure = water_pressure & 0x7
-    b7 = ((smart_power & 1) << 7 | (pos & 0x7) << 4 | (seat_temp & 0xF)) & 0xFF
-    b8 = ((light_sensor & 1) << 7 | (pressure & 0x7) << 4 | (air_temp & 0x7)) & 0xFF
-    b9 = ((wide_wash_level & 0xF) << 4) & 0xFF
-    b10 = 0
-    b11 = ((wind_speed & 0x7) << 4) & 0xFF
-    b16 = (clean_mode_id & 0xF) | ((user_id & 0xF) << 4)
-    return _build_cmd(cmd, b6, b7, b8, b9, b10, b11, 0, 0, 0, 0, b16)
-
-
-def build_para_setting(
-    *,
-    water_temp: int = 0,
-    seat_temp: int = 0,
-    air_temp: int = 0,
-    wind_speed: int = 1,
-    nozzle_pos: int = 1,
-    water_pressure: int = 1,
-    wide_wash_level: int = 1,
-) -> bytes:
-    """参数设置帧：doParaSetting -> startToiletFunction(25).
-
-    用于座温/水温/风温/风速/喷嘴位置/水压等档位调整。
-    """
-    return build_toilet_function(
-        FUNC_PARA_SETTING,
-        water_temp=water_temp,
-        seat_temp=seat_temp,
-        air_temp=air_temp,
-        wind_speed=wind_speed,
-        nozzle_pos=nozzle_pos,
-        water_pressure=water_pressure,
-        wide_wash_level=wide_wash_level,
+        state.water_temp << 4
+        | state.auto_cover << 3
+        | state.gesture << 2
+        | state.auto_flush << 1
+        | state.night_light
+    )
+    b7 = state.smart_power << 7 | position << 4 | state.seat_temp
+    b8 = state.light_sensor << 7 | pressure << 4 | state.air_temp
+    # byte[10] 保留，byte[12:17] 为自定义清洗时长和用户模式，普通命令不使用。
+    return _build_cmd(
+        cmd, b6, b7, b8, state.wide_wash_level << 4, 0, state.wind_speed << 4,
+        0, 0, 0, 0, 0,
     )
 
 
@@ -185,23 +147,9 @@ def build_brush_foam_setting(level: int) -> bytes:
     return _build_cmd(FUNC_1F, 32, 128, level)
 
 
-# ---- 语义命令 -> 指令帧 ----
+# 仅查询和独立的 0x1F 短命令可预先生成。
 COMMANDS: dict[str, bytes] = {
-    # 状态查询（quaryDeviceState：BROAD_ADDRESS=0，功能码 226=E2）
-    "query_state": _build(BROAD_ADDRESS, 226, 0, 0, 0, 0),
-    # 冲水（19 字节动作帧，参数用默认值）
-    "flush_large": build_toilet_function(FUNC_FLUSH_LARGE),
-    "flush_small": build_toilet_function(FUNC_FLUSH_SMALL),
-    "stop": build_toilet_function(FUNC_STOP),
-    # 盖板/座圈（startCover/startRing）
-    #  16 = 关盖板；17 = 开盖板(只开盖)；19 = 开盖板+开座圈(全开)
-    #  翻盖开=17(不碰圈)，翻盖关=16，翻圈开=19(全开)，翻圈关=17(圈落下)
-    "cover_open": build_toilet_function(17),
-    "cover_close": build_toilet_function(16),
-    "ring_open": build_toilet_function(19),
-    "ring_close": build_toilet_function(17),
-    # 除臭（动作）
-    "deodorization": build_toilet_function(FUNC_DEODORIZATION),
+    "query_state": _build(BROAD_ADDRESS, 0xE2, 0, 0, 0, 0),
     # 魔力泡（startBubble -> _set1FAction(32,1)）
     "magic_bubble": _build_1f(32, 1),
     # ---- 0x1F 系列开关 ----
@@ -219,27 +167,7 @@ COMMANDS: dict[str, bytes] = {
     "pre_wetting_off": _build_1f(48, 0),        # 关
     "auto_bubble_on": _build_1f(32, 2),         # setAutoBubble（落座发泡）开
     "auto_bubble_off": _build_1f(32, 4),        # 关
-    # ---- 走 19 字节帧的参数开关（功能码 25，通过 byte[6] 位区分）----
-    "auto_flush_on": build_toilet_function(FUNC_PARA_SETTING, auto_flush=1),
-    "auto_flush_off": build_toilet_function(FUNC_PARA_SETTING, auto_flush=0),
-    "auto_cover_on": build_toilet_function(FUNC_PARA_SETTING, auto_cover=1),
-    "auto_cover_off": build_toilet_function(FUNC_PARA_SETTING, auto_cover=0),
-    "light_sensor_on": build_toilet_function(FUNC_PARA_SETTING, light_sensor=1),
-    "light_sensor_off": build_toilet_function(FUNC_PARA_SETTING, light_sensor=0),
-    "night_light_on": build_toilet_function(FUNC_PARA_SETTING, night_light=1),
-    "night_light_off": build_toilet_function(FUNC_PARA_SETTING, night_light=0),
-    # 四季温感（setAutoTemp -> startToiletCleanFunction(2, true)）
-    "auto_temp_on": build_toilet_function(2),
-    "auto_temp_off": build_toilet_function(2),
-    # 自动除臭（setAutoDeodorization -> startToiletCleanFunction(18, true)）
-    "auto_deodorization_on": build_toilet_function(18),
-    "auto_deodorization_off": build_toilet_function(18),
-    # 自清洁（startSelfClean：开=_set1FAction(40,128)，关=startToiletFunction(0)）
     "self_clean_on": _build_1f(40, 128),
-    # 喷嘴清洁（startNozzleClean：开=startToiletCleanFunction(9)，关=startToiletFunction(0)）
-    "nozzle_clean_on": build_toilet_function(9),
-    # 更换喷嘴（startReplaceNozzle：开=startToiletCleanFunction(22)，关=startToiletFunction(0)）
-    "replace_nozzle_on": build_toilet_function(22),
 }
 
 # 座温档位（seatTempLevel 0~5，共 6 档），与小程序 seatTempLabels / WaterTempValues 一致
@@ -295,20 +223,22 @@ class ToiletState:
     ring_running: bool = False
     flushing_large: bool = False
     flushing_small: bool = False
-    seat_temp: int = 0
-    water_temp: int = 0
-    air_temp: int = 0
-    wind_speed: int = 1
-    hip_nozzle_position: int = 1
-    hip_water_pressure: int = 1
-    woman_nozzle_position: int = 1
-    woman_water_pressure: int = 1
-    wide_wash_level: int = 1
-    night_light: bool = False
-    light_sensor: bool = False
-    auto_flush: bool = False
-    auto_cover: bool = False
-    smart_power: bool = False
+    # 只有 E2 和 FA 合起来才覆盖所有需要回写的参数。
+    seat_temp: int | None = None
+    water_temp: int | None = None
+    air_temp: int | None = None
+    wind_speed: int | None = None
+    hip_nozzle_position: int | None = None
+    hip_water_pressure: int | None = None
+    woman_nozzle_position: int | None = None
+    woman_water_pressure: int | None = None
+    wide_wash_level: int | None = None
+    night_light: bool | None = None
+    gesture: bool | None = None
+    light_sensor: bool | None = None
+    auto_flush: bool | None = None
+    auto_cover: bool | None = None
+    smart_power: bool | None = None
     foot_sensor: bool = False
     auto_temp: bool = False
     auto_small_flush: bool = False
@@ -335,19 +265,27 @@ class ToiletState:
         return WORK_STATE_TEXT.get(self.work_state, "其他")
 
     @property
-    def seat_temp_text(self) -> str:
+    def seat_temp_text(self) -> str | None:
+        if self.seat_temp is None:
+            return None
         return SEAT_TEMP_TEXT.get(self.seat_temp, "未知")
 
     @property
-    def water_temp_text(self) -> str:
+    def water_temp_text(self) -> str | None:
+        if self.water_temp is None:
+            return None
         return WATER_TEMP_TEXT.get(self.water_temp, "未知")
 
     @property
-    def air_temp_text(self) -> str:
+    def air_temp_text(self) -> str | None:
+        if self.air_temp is None:
+            return None
         return AIR_TEMP_TEXT.get(self.air_temp, "未知")
 
     @property
-    def wind_speed_text(self) -> str:
+    def wind_speed_text(self) -> str | None:
+        if self.wind_speed is None:
+            return None
         return WIND_SPEED_TEXT.get(self.wind_speed, "未知")
 
 
@@ -364,8 +302,8 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "is_auto": (233,),
     "moving": (233,),
     "on_seat": (233,),
-    "cover_open": (233, 234, 226),
-    "ring_open": (234, 226),
+    "cover_open": (233, 234),
+    "ring_open": (234,),
     "cover_running": (234,),
     "ring_running": (234,),
     "flushing_large": (250,),
@@ -380,6 +318,7 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
     "woman_water_pressure": (250, 226),
     "wide_wash_level": (250,),
     "brush_foam_level": (226,),
+    "gesture": (226,),
     "night_light": (226,),
     "light_sensor": (250, 226),
     "auto_flush": (250, 226),
@@ -450,7 +389,7 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
     b13 = a[13]
     state.foot_sensor = _bit(b13, 5)
     state.auto_small_flush = _bit(b13, 4)
-    state.wide_wash_level = max(1, b13 & 0x07)
+    state.wide_wash_level = b13 & 0x07
 
 
 def _parse_e2(state: ToiletState, a: bytes) -> None:
@@ -459,6 +398,7 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     state.water_temp = (b6 >> 4) & 0x07
     state.auto_cover = _bit(b6, 3)
     state.auto_flush = _bit(b6, 1)
+    state.gesture = _bit(b6, 2)
     state.night_light = _bit(b6, 0)
 
     b7 = a[7]
@@ -470,10 +410,9 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     state.hip_water_pressure = (b8 >> 4) & 0x07
     state.air_temp = b8 & 0x07
 
-    if len(a) > 9:
-        b9 = a[9]
-        state.woman_water_pressure = (b9 >> 4) & 0x07
-        state.woman_nozzle_position = b9 & 0x07
+    b9 = a[9]
+    state.woman_water_pressure = (b9 >> 4) & 0x07
+    state.woman_nozzle_position = b9 & 0x07
     if len(a) >= 13:
         state.brush_foam_level = a[10]
 
@@ -498,10 +437,10 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
 
     # E9 byte[10].bit3 表示自动模式，bit5 表示助便洗；byte[9].bit7
     # 表示清洗移动，144 则是暖风移动。
-    if len(a) > 9:
+    if len(a) >= 12:
         c = a[9]
         state.work_mode_known = True
-        state.is_auto = len(a) > 10 and _bit(a[10], 3)
+        state.is_auto = len(a) >= 13 and _bit(a[10], 3)
         state.moving = c == 144 or (c not in (1, 2, 3, 131, 16) and _bit(c, 7))
         state.nozzle_clean = c == 3
         state.replace_nozzle = c == 131
@@ -510,7 +449,7 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
         elif c in (16, 144):
             state.work_state = 2  # 暖风
             state.work_mode = "dry"
-        elif len(a) > 10 and _bit(a[10], 5):
+        elif len(a) >= 13 and _bit(a[10], 5):
             state.work_state = 5  # 助便洗
             state.work_mode = "defecation_wash"
         elif _bit(c, 5):
@@ -524,7 +463,7 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
         # 其余（1/2 停止待机等）保持 0 = 待机
 
     # 自清洁开关（E9 e[11] bit0，帧足够长时才有）
-    if len(a) > 11:
+    if len(a) >= 14:
         state.self_clean = _bit(a[11], 0)
 
     # 故障字节
@@ -533,12 +472,25 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
     state.fault = bool((b7 & 0xFC) | b8)  # 排除着座/盖板位，只看故障位
 
 
+# 至少要有解析所需的数据和末尾两个字节（校验、帧尾）。
+_MIN_LENGTH = {0xFA: 16, 0xE2: 12, 0xEA: 9, 0xE9: 11}
+
+
 def parse_frame(frame: bytes) -> ToiletState | None:
-    """解析 notify 上报帧。根据功能码（byte[5]）分发到对应解析器。"""
-    if len(frame) < 8 or frame[0] != 0xF3 or frame[1] != 0xF4 or frame[-1] != 0xFC:
+    """只接受马桶上报的完整帧，过滤查询回显、截断和校验失败的通知。"""
+    if (
+        len(frame) < 8
+        or frame[:2] != b"\xf3\xf4"
+        or frame[-1] != 0xFC
+        or frame[3] != TOILET_ADDRESS
+        or frame[2] != len(frame) - 4
+        or frame[-2] != _checksum(frame)
+    ):
         return None
 
     cmd = frame[5]
+    if len(frame) < _MIN_LENGTH.get(cmd, 8):
+        return None
     state = ToiletState(valid=True, frame_cmd=cmd)
 
     if cmd == 250:  # FA
@@ -549,13 +501,7 @@ def parse_frame(frame: bytes) -> ToiletState | None:
         _parse_ea(state, frame)
     elif cmd == 233:  # E9
         _parse_e9(state, frame)
-    elif cmd == 236:  # EC
-        pass
-    elif cmd == 194:  # C2 倒计时
-        pass
-    elif cmd == 231:  # E7 滤芯
-        pass
-    else:
+    elif cmd not in (0xEC, 0xC2, 0xE7):
         return None
 
     return state

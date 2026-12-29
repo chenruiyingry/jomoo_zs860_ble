@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import voluptuous as vol
-
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_ble_device_from_address,
@@ -19,26 +18,25 @@ from homeassistant.helpers.device_registry import format_mac
 
 from .const import (
     CONF_ADDRESS,
+    CONF_AIR_TEMP,
     CONF_DEFAULTS,
     CONF_SCHEDULES,
     CONF_SEAT_TEMP,
-    CONF_WATER_TEMP,
-    CONF_AIR_TEMP,
-    CONF_WIND_SPEED,
     CONF_SWITCHES,
-    SWITCH_VALUE_ON,
-    SWITCH_VALUE_OFF,
-    SWITCH_VALUE_KEEP,
-    LEVEL_KEEP,
+    CONF_WATER_TEMP,
+    CONF_WIND_SPEED,
     DEFAULT_ADDRESS,
-    DEFAULT_LEVELS,
     DEFAULT_SWITCHES,
     DOMAIN,
+    LEVEL_KEEP,
+    SWITCH_VALUE_KEEP,
+    SWITCH_VALUE_OFF,
+    SWITCH_VALUE_ON,
 )
 from .protocol import (
+    AIR_TEMP_OPTIONS,
     SEAT_TEMP_OPTIONS,
     WATER_TEMP_OPTIONS,
-    AIR_TEMP_OPTIONS,
     WIND_SPEED_OPTIONS,
 )
 
