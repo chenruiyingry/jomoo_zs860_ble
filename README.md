@@ -1,27 +1,26 @@
 # 九牧 ZS860 智能马桶 Home Assistant 集成
 
-通过 BLE 将九牧 **ZS860** 接入 Home Assistant。本兼容分支基于上游 v0.3.1，
-保留现有温控、风速实体和按钮编号，适用于设备 `JOMOO_SMART_237373`。
+通过 BLE 将九牧 **ZS860**（`JOMOO_SMART_237373`）接入 Home Assistant。本仓库的 `ha-compatible` 是面向 HA 使用场景维护的兼容分支。
 
 > **项目来源与原作者声明（务必保留）**
 >
-> - 直接上游为 [@wylc12138 的 jomoo_zs860_ble](https://github.com/wylc12138/jomoo_zs860_ble)（MIT）。
->   本分支基于 [v0.3.1](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v0.3.1)，
->   参考 [v1.0.0](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v1.0.0) 移植了蓝牙重连、回包校验和四季温感防重复切换。
-> - 上游基于 [@sxz799 的 jomoo_sq9650_ble](https://github.com/sxz799/jomoo_sq9650_ble)（MIT）二次开发。
-> - 更早的源码来源为 [@caokang1997 的 JMGatt_client](https://github.com/caokang1997/JMGatt_client)。
+> - **直接上游与维护者**为 [wylc12138/jomoo_zs860_ble](https://github.com/wylc12138/jomoo_zs860_ble) 和 [@wylc12138](https://github.com/wylc12138)，采用 MIT 许可证。
+> - **开发基线**为直接上游的 [v0.3.1](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v0.3.1)。兼容分支参考上游 [v1.0.0](https://github.com/wylc12138/jomoo_zs860_ble/releases/tag/v1.0.0) 移植了 BLE 重连、回包及写入校验、清洗控制和刷圈发泡档位等改进。
+> - **上游的基础项目**为 [sxz799/jomoo_sq9650_ble](https://github.com/sxz799/jomoo_sq9650_ble)，原作者为 [@sxz799](https://github.com/sxz799)。更早的源码来源为 [caokang1997/JMGatt_client](https://github.com/caokang1997/JMGatt_client)，作者为 [@caokang1997](https://github.com/caokang1997)。
 >
 > 感谢上游维护者和原作者。版权及许可见 [LICENSE](LICENSE)。
 > 原项目说明保留在 [README_SQ9650.md](README_SQ9650.md)，`OUTPUT/` 仅供协议参考。
 
-## 兼容分支 v0.5.0
+## 兼容分支功能
 
-- 「自动清洗模式」与「工作状态」分别显示正在运行的组合和当前阶段，进入暖风后仍可识别自动臀洗或自动妇洗。
-- 保留 `select` 和 `fan` 实体，已有的温度、风速实体引用可继续使用。
-- 新增臀洗、妇洗、暖风、移动喷洗、暖风移动、自动臀洗和自动妇洗。
-- 清洗和暖风启动前检查最新着座回报。停止继续使用 `bt11`。
-- 完整参数写入保留未修改的自动冲刷、智能夜灯和档位。普通全量写入要求一次查询内取得有效 E2 和 FA。
-- 蓝牙重连由 HA 配置条目管理。四季温感已达到目标状态时跳过切换。
+- 臀洗、妇洗、助便畅洗、暖风、自动臀洗和自动妇洗使用开关控制。开关状态来自设备回报，自动组合进入暖风阶段后仍显示开启。
+- `bt14-男士快洗` 启动自定义组合。臀洗阶段可调水温，暖风阶段可调风温和风速。清洗和暖风启动前检查着座，`bt11-停止` 可中止当前动作。
+- 座温、水温、风温和风速提供 `select` 与 `fan` 实体。刷圈发泡档位支持 6 档和 9 档，并读取设备实际档位。
+- 完整参数写入使用同一次查询的 E2 和 FA 回包，检查档位范围并保留未修改的设置。BLE 连接失败时提供 HA 蓝牙诊断。
+
+### HomeKit Bridge
+
+可为马桶单独创建一座桥，使用实体白名单添加 `bt14-男士快洗`、`bt11-停止`、`sel02-水温`、`sel03-风温` 和 `sel04-风速`。Apple「家庭」会把按钮呈现为可触发动作的开关，把档位选择器呈现为带多个档位开关的插座组。风速可直接选 1–5 档。 [HomeKit Bridge 实体映射](https://www.home-assistant.io/integrations/homekit/#supported-integrations)
 
 > **声明**：本项目为个人独立开发的第三方项目，**非九牧官方产品**，与九牧（JOMOO）品牌及其关联公司
 > （官网：<https://m.jomoo.com.cn/>）不存在隶属、代理、合作、赞助或授权关系，亦未获得其认可或背书。
