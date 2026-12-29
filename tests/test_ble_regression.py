@@ -350,10 +350,15 @@ class Tests(IsolatedAsyncioTestCase):
         dry = report(0xe9, 0x80, 0, 0, 0x10, 8, 0)
         preset = report(0xc2, 0, 0, 30, 0, 0x14)
         for field, initial, countdown, message in (
-            ("air_temp", wash, (preset,), "仅在臀洗阶段"),
-            ("water_temp", dry, (preset,), "仅在臀洗阶段"),
+            ("air_temp", wash, (preset,), "男士快洗 · 臀洗」，可调水温"),
+            ("nozzle_pos", wash, (preset,), "男士快洗 · 臀洗」，可调水温"),
+            ("water_temp", dry, (preset,), "男士快洗 · 暖风」，可调风温、风速"),
             ("wind_speed", dry, (E9_EMPTY, preset), "状态已变化"),
-            ("water_temp", wash, (dry, preset), "状态已变化"),
+            ("water_temp", wash, (dry, preset), "阶段已切换.*男士快洗 · 暖风」，可调风温、风速，请重新操作"),
+            ("wind_speed", dry, (report(0xe9, 0x80, 0, 0, 1, 8, 0), preset),
+             "正在切换阶段.*重新操作"),
+            ("wind_speed", dry, (report(0xe9, 0, 0, 0, 0x10, 8, 0), preset),
+             "可调风温、风速。着座状态已变化.*重新操作"),
         ):
             self.writes.clear()
             self.responses = [(E2, FA_ON, initial), countdown]

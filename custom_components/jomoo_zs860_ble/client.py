@@ -77,6 +77,7 @@ from .protocol import (
     FUNC_PARA_SETTING,
     MEN_QUICK_WASH_FIELDS,
     MEN_QUICK_WASH_PRESET,
+    MEN_QUICK_WASH_STAGES,
     ToiletState,
     build_brush_foam_setting,
     build_care_parameter,
@@ -584,18 +585,24 @@ class JomooBleClient:
             raise HomeAssistantError("未收到马桶的最新档位和工作状态，未调整")
         temperature = field in ("water_temp", "air_temp")
         if state.automatic_care:
-            if not temperature and field != "wind_speed":
-                raise HomeAssistantError("请在组合预设结束后再调整档位")
             preset = await self._read_countdown_preset_locked(client)
             if preset == MEN_QUICK_WASH_PRESET:
                 current = self._state
-                if (
-                    current is None or not current.on_seat or not current.automatic_care
-                    or current.care_work_state != state.care_work_state
-                ):
-                    raise HomeAssistantError("清洗阶段或着座状态已变化，请重新调整")
-                if field not in MEN_QUICK_WASH_FIELDS.get(state.work_state, ()):
-                    raise HomeAssistantError("男士快洗仅在臀洗阶段可调水温，暖风阶段可调风温或风速")
+                if current is None or not current.automatic_care:
+                    raise HomeAssistantError("男士快洗已结束或运行状态已变化，本次未调档，请重新操作")
+                stage = current.care_work_state
+                allowed_fields = MEN_QUICK_WASH_FIELDS.get(stage, ())
+                if stage is None or not allowed_fields:
+                    raise HomeAssistantError("男士快洗正在切换阶段，请等臀洗或暖风开始后重新操作")
+                field_names = {"water_temp": "水温", "air_temp": "风温", "wind_speed": "风速"}
+                allowed_names = "、".join(field_names[name] for name in allowed_fields)
+                hint = f"当前为「{MEN_QUICK_WASH_STAGES[stage]}」，可调{allowed_names}"
+                if not current.on_seat:
+                    raise HomeAssistantError(f"{hint}。着座状态已变化，请着座后重新操作")
+                if stage != state.care_work_state:
+                    raise HomeAssistantError(f"男士快洗阶段已切换。{hint}，请重新操作")
+                if field not in allowed_fields:
+                    raise HomeAssistantError(f"{hint}。本次档位未调整")
                 await self._write_control_locked(
                     client, build_men_quick_wash_frame, FUNC_PARA_SETTING, state, **{field: level}
                 )
