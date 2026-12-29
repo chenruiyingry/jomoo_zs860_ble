@@ -277,7 +277,11 @@ CARE_MODE_BY_STATE = {
 AUTOMATIC_CARE_MODES = {"自动臀洗": "auto_rear_wash", "自动妇洗": "auto_front_wash"}
 
 CARE_MOVEMENT_MODES = {
-    "wash_move": {CARE_REAR_WASH: "rear_wash", CARE_FRONT_WASH: "front_wash"},
+    "wash_move": {
+        CARE_REAR_WASH: "rear_wash",
+        CARE_FRONT_WASH: "front_wash",
+        CARE_DEFECATION_WASH: "defecation_wash",
+    },
     "warm_air_move": {CARE_WARM_AIR: "warm_air"},
 }
 
@@ -650,6 +654,7 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
             state.warm_air_move = c == 144
         elif len(a) >= 13 and _bit(a[10], 5):
             state.work_state = CARE_DEFECATION_WASH
+            state.wash_move = _bit(c, 7)
         elif c >> 5 & 1:
             state.work_state = CARE_REAR_WASH
             state.wash_move = _bit(c, 7)

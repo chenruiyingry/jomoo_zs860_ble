@@ -283,6 +283,18 @@ class Tests(IsolatedAsyncioTestCase):
                 await self.c.async_set_care_movement("wash_move", False)
         self.assertEqual(self.writes, [QUERY] * 4)
 
+    async def test_defecation_wash_movement_returns_to_fixed_mode(self):
+        fixed = report(0xe9, 0x80, 0, 0, 0x20, 0x20, 0)
+        moving = report(0xe9, 0x80, 0, 0, 0xa0, 0x20, 0)
+        self.responses = [(E2, FA_ON, status) for status in (fixed, moving, moving, fixed)]
+
+        for enabled, reported in ((True, False), (True, True), (False, True), (False, False)):
+            await self.c.async_set_care_movement("wash_move", enabled)
+            self.assertEqual(self.c.state.work_state, p.CARE_DEFECATION_WASH)
+            self.assertIs(self.c.state.wash_move, reported)
+
+        self.assertEqual([frame[5] for frame in self.writes], [0xe2, 0x05, 0xe2, 0xe2, 0x0a, 0xe2])
+
     async def test_defecation_wash_requires_occupied_seat(self):
         self.responses = [(E2, FA_ON, E9_EMPTY), (E2, FA_ON, E9_SEATED)]
         with self.assertRaisesRegex(HomeAssistantError, "未报告着座"):
