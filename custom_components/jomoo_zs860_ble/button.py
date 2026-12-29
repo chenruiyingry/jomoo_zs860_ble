@@ -37,7 +37,7 @@ BUTTONS: tuple[ButtonDesc, ...] = (
     ButtonDesc(key="stop", name="bt11-停止", icon="mdi:stop", command="stop"),
     ButtonDesc(key="refresh", name="bt12-刷新状态", icon="mdi:refresh", command=None),
     ButtonDesc(key="apply_defaults", name="bt13-恢复默认值", icon="mdi:restore", action="apply_defaults"),
-    ButtonDesc(key="men_quick_wash", name="bt17-男士快洗", icon="mdi:water", action="men_quick_wash"),
+    ButtonDesc(key="men_quick_wash", name="bt14-男士快洗", icon="mdi:water", action="men_quick_wash"),
 )
 
 
