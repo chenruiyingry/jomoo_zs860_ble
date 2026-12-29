@@ -176,6 +176,18 @@ class Tests(IsolatedAsyncioTestCase):
             with self.assertRaises(HomeAssistantError):
                 await self.c.async_start_personal_care("auto_rear_wash")
         self.assertTrue(all(f==QUERY for f in self.writes))
+    async def test_defecation_wash_requires_occupied_seat(self):
+        self.responses = [(E2, FA_ON, E9_EMPTY), (E2, FA_ON, E9_SEATED)]
+        with self.assertRaisesRegex(HomeAssistantError, "未报告着座"):
+            await self.c.async_start_personal_care("defecation_wash")
+        self.assertEqual(self.writes, [QUERY])
+        await self.c.async_start_personal_care("defecation_wash")
+        self.assertEqual([frame[5] for frame in self.writes], [0xe2, 0xe2, 0x0a])
+
+    def test_defecation_wash_status_takes_precedence_over_rear_wash(self):
+        state = p.parse_frame(report(0xe9, 0x80, 0, 0, 0x20, 0x20, 0))
+        self.assertEqual(state.work_text, "助便洗中")
+
     async def test_occupied_auto_wash(self):
         self.responses=[(E2,FA_ON,E9_SEATED)]
         await self.c.async_start_personal_care("auto_rear_wash")

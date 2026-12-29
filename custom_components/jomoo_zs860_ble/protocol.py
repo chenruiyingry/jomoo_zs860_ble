@@ -40,6 +40,7 @@ FUNC_RING_CLOSE = 17
 FUNC_DEODORIZATION = 18
 FUNC_NIGHT_LIGHT = 25
 FUNC_REAR_WASH = 8
+FUNC_DEFECATION_WASH = 10
 FUNC_FRONT_WASH = 11
 FUNC_WARM_AIR = 4
 FUNC_MOVE = 5
@@ -415,6 +416,7 @@ def build_personal_care(action: str, state: ToiletState) -> bytes:
     """Build the model 237373's native personal-care command from device settings."""
     commands = {
         "rear_wash": FUNC_REAR_WASH,
+        "defecation_wash": FUNC_DEFECATION_WASH,
         "front_wash": FUNC_FRONT_WASH,
         "warm_air": FUNC_WARM_AIR,
         "auto_rear_wash": FUNC_AUTO_REAR_WASH,
@@ -573,14 +575,14 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
         elif c in (16, 144):
             state.work_state = CARE_WARM_AIR
             state.warm_air_move = c == 144
+        elif len(a) >= 13 and _bit(a[10], 5):
+            state.work_state = 5  # 助便洗
         elif c >> 5 & 1:
             state.work_state = CARE_REAR_WASH
             state.wash_move = _bit(c, 7)
         elif c >> 6 & 1:
             state.work_state = CARE_FRONT_WASH
             state.wash_move = _bit(c, 7)
-        elif c >> 5 & 0x02 and not (c >> 5 & 1):
-            state.work_state = 5  # 助便洗（U 位）
         # 其余（1/2 停止待机等）保持 0 = 待机
 
     # 自清洁开关（E9 e[11] bit0，帧足够长时才有）

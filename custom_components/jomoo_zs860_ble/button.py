@@ -41,7 +41,8 @@ BUTTONS: tuple[ButtonDesc, ...] = (
     ButtonDesc(key="rear_wash", name="bt14-臀洗", icon="mdi:water", personal_care="rear_wash"),
     ButtonDesc(key="front_wash", name="bt15-妇洗", icon="mdi:water-outline", personal_care="front_wash"),
     ButtonDesc(key="warm_air", name="bt16-暖风", icon="mdi:weather-windy", personal_care="warm_air"),
-    # bt17 曾用于男士快洗，保留编号空缺以避免复用既有实体名称。
+    ButtonDesc(key="defecation_wash", name="bt17-助便畅洗", icon="mdi:water-sync",
+               personal_care="defecation_wash"),
     ButtonDesc(key="wash_move", name="bt18-移动喷洗", icon="mdi:swap-horizontal",
                personal_care="wash_move"),
     ButtonDesc(key="warm_air_move", name="bt19-暖风移动", icon="mdi:weather-windy",
