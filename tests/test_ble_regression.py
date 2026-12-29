@@ -49,6 +49,7 @@ FA_OFF=report(0xfa,0x4a,0xb2,0xd3,0x24,0x42,0,0,0x35)
 E9_SEATED=report(0xe9,0x80,0,0,1,0,0)
 E9_EMPTY=report(0xe9,0,0,0,1,0,0)
 QUERY=p.COMMANDS["query_state"]
+COUNTDOWN_QUERY = p.COMMANDS["query_countdown"]
 
 class Tests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -67,7 +68,7 @@ class Tests(IsolatedAsyncioTestCase):
         self.c._client=SimpleNamespace(is_connected=True, write_gatt_char=self.write)
     async def write(self, uuid, frame, *, response):
         self.writes.append(frame)
-        if frame==QUERY and self.responses:
+        if frame in (QUERY, COUNTDOWN_QUERY) and self.responses:
             reports=self.responses.pop(0)
             for item in reports:
                 if item is None:
@@ -311,6 +312,58 @@ class Tests(IsolatedAsyncioTestCase):
         await self.c.async_send_settings(p.FUNC_STOP)
         self.assertEqual(self.writes[-1][5], p.FUNC_STOP)
         self.assertEqual(self.writes[-1][11:17], bytes.fromhex("40 00 00 00 00 00"))
+
+    async def test_men_quick_wash_live_adjustments_preserve_preset_without_restarting(self):
+        preset = report(0xc2, 0, 0, 30, 0, 0x14)
+        for field, level, stage, byte_index, expected in (
+            ("water_temp", 2, 0x20, 6, 0x2f),
+            ("air_temp", 3, 0x10, 8, 0xd3),
+            ("wind_speed", 5, 0x10, 11, 0x51),
+        ):
+            with self.subTest(field=field):
+                status = report(0xe9, 0x80, 0, 0, stage, 8, 0)
+                self.responses = [(E2, FA_ON, status), (preset,)]
+                self.writes.clear()
+                await self.c.async_set_care_parameter(field, level)
+                query, countdown_query, frame = self.writes
+                self.assertEqual((query, countdown_query), (QUERY, COUNTDOWN_QUERY))
+                self.assertEqual(frame[5], 0x19)
+                self.assertEqual(frame[byte_index], expected)
+                self.assertEqual(frame[11] & 1, 1)
+                self.assertEqual(frame[12:17], bytes.fromhex("3c 00 78 00 14"))
+                self.assertEqual(frame[17], sum(frame[2:17]) & 0xff)
+
+    async def test_men_quick_wash_rejects_wrong_phase_and_phase_change(self):
+        wash = report(0xe9, 0x80, 0, 0, 0x20, 8, 0)
+        dry = report(0xe9, 0x80, 0, 0, 0x10, 8, 0)
+        preset = report(0xc2, 0, 0, 30, 0, 0x14)
+        for field, initial, countdown, message in (
+            ("air_temp", wash, (preset,), "仅在臀洗阶段"),
+            ("water_temp", dry, (preset,), "仅在臀洗阶段"),
+            ("wind_speed", dry, (E9_EMPTY, preset), "状态已变化"),
+            ("water_temp", wash, (dry, preset), "状态已变化"),
+        ):
+            self.writes.clear()
+            self.responses = [(E2, FA_ON, initial), countdown]
+            with self.assertRaisesRegex(HomeAssistantError, message):
+                await self.c.async_set_care_parameter(field, 2)
+            self.assertEqual(self.writes, [QUERY, COUNTDOWN_QUERY])
+
+    async def test_native_automatic_mode_does_not_get_mens_preset_frame(self):
+        wash = report(0xe9, 0x80, 0, 0, 0x20, 8, 0)
+        self.responses = [(E2, FA_ON, wash), (report(0xc2, 0, 0, 30, 0, 0),)]
+        await self.c.async_set_care_parameter("water_temp", 2)
+        self.assertEqual(self.writes[-1][5], 0x19)
+        self.assertEqual(self.writes[-1][11:17], bytes.fromhex("40 00 00 00 00 00"))
+
+    async def test_men_quick_wash_adjustment_requires_fresh_valid_preset(self):
+        dry = report(0xe9, 0x80, 0, 0, 0x10, 8, 0)
+        self.c._handle_notify(None, bytearray(report(0xc2, 0, 0, 30, 0, 0x14)))
+        self.responses = [(E2, FA_ON, dry), (report(0xc2, 0, 0, 30, 0, 0x15),)]
+        with self.assertRaisesRegex(HomeAssistantError, "组合预设结束"):
+            await self.c.async_set_care_parameter("wind_speed", 2)
+        self.assertEqual(self.writes, [QUERY, COUNTDOWN_QUERY])
+        self.assertIsNone(p.parse_frame(report(0xc2, 0, 0, 30, 0)))
 
     async def test_occupied_auto_wash(self):
         self.responses=[(E2,FA_ON,E9_SEATED)]

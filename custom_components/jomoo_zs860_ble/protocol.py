@@ -186,6 +186,7 @@ def build_para_setting(
 
 # ---- 语义命令 -> 指令帧 ----
 COMMANDS: dict[str, bytes] = {
+    "query_countdown": _build_cmd(0xC2, 0, 0, 0, 0),
     # 状态查询（quaryDeviceState：BROAD_ADDRESS=0，功能码 226=E2）
     "query_state": _build(BROAD_ADDRESS, 226, 0, 0, 0, 0),
     # 冲水（19 字节动作帧，参数用默认值）
@@ -304,6 +305,7 @@ class ToiletState:
     work_state: int = 0
     on_seat: bool = False
     care_work_state: int | None = None
+    custom_preset_id: tuple[int, int] | None = None
     automatic_care: bool | None = None
     automatic_mode: str | None = None
     wash_move: bool = False
@@ -457,17 +459,30 @@ def _reported_settings(state: ToiletState) -> dict[str, int | None]:
     }
 
 
+MEN_QUICK_WASH_PRESET = (4, 1)
+MEN_QUICK_WASH_FIELDS = {
+    CARE_REAR_WASH: ("water_temp",),
+    CARE_WARM_AIR: ("air_temp", "wind_speed"),
+}
+
+
+def build_men_quick_wash_frame(function: int, state: ToiletState, **changes: int) -> bytes:
+    params = _reported_settings(state)
+    params.update(changes)
+    mode, user = MEN_QUICK_WASH_PRESET
+    return build_toilet_function(
+        function, **params, clean_mode_id=mode, user_id=user,
+        wash_seconds=60, dry_seconds=120, custom_preset=True,
+    )
+
+
 def build_personal_care(action: str, state: ToiletState) -> bytes:
     """Build the model 237373's native personal-care command from device settings."""
     if action == "men_quick_wash":
-        params = _reported_settings(state)
-        # ZS860 custom preset 4 uses the auto rear-wash command with its own timings.
-        params.update(
-            water_temp=3, air_temp=2, nozzle_pos=3, water_pressure=4,
-            wide_wash_level=1, clean_mode_id=4, user_id=1,
-            wash_seconds=60, dry_seconds=120, custom_preset=True,
+        return build_men_quick_wash_frame(
+            FUNC_AUTO_REAR_WASH, state, water_temp=3, air_temp=2,
+            nozzle_pos=3, water_pressure=4, wide_wash_level=1,
         )
-        return build_toilet_function(FUNC_AUTO_REAR_WASH, **params)
 
     commands = {
         "rear_wash": FUNC_REAR_WASH,
@@ -657,7 +672,7 @@ def _parse_e9(state: ToiletState, a: bytes) -> None:
 
 
 # Each parsed payload must fit before the checksum and end marker.
-_MIN_REPORT_LENGTH = {0xFA: 16, 0xE2: 12, 0xEA: 9, 0xE9: 11}
+_MIN_REPORT_LENGTH = {0xFA: 16, 0xE2: 12, 0xEA: 9, 0xE9: 11, 0xC2: 13}
 
 
 def parse_frame(frame: bytes) -> ToiletState | None:
@@ -688,7 +703,7 @@ def parse_frame(frame: bytes) -> ToiletState | None:
     elif cmd == 236:  # EC
         pass
     elif cmd == 194:  # C2 倒计时
-        pass
+        state.custom_preset_id = (frame[10] & 0x0F, (frame[10] >> 4) & 1)
     elif cmd == 231:  # E7 滤芯
         pass
     else:

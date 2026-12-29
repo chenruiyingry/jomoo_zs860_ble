@@ -74,9 +74,13 @@ from .protocol import (
     COMMANDS,
     FRAME_FIELDS,
     FUNC_STOP,
+    FUNC_PARA_SETTING,
+    MEN_QUICK_WASH_FIELDS,
+    MEN_QUICK_WASH_PRESET,
     ToiletState,
     build_brush_foam_setting,
     build_care_parameter,
+    build_men_quick_wash_frame,
     build_personal_care,
     build_settings_frame,
     parse_frame,
@@ -134,6 +138,8 @@ class JomooBleClient:
         self._settings_seen: set[int] = set()
         self._query_reports: dict[int, ToiletState] | None = None
         self._occupancy_report = asyncio.Event()
+        self._countdown_report = asyncio.Event()
+        self._countdown_preset: tuple[int, int] | None = None
         self._idle_unsub: Callable[[], None] | None = None
         self._schedule_unsub: Callable[[], None] | None = None
         self._reconnect_task: asyncio.Task | None = None
@@ -566,8 +572,31 @@ class JomooBleClient:
         state = await self._query_locked(client, personal_care=True)
         if state is None or not state.valid:
             raise HomeAssistantError("未收到马桶的最新档位和工作状态，未调整")
+        temperature = field in ("water_temp", "air_temp")
         if state.automatic_care:
-            raise HomeAssistantError("请在组合预设结束后再调整档位")
+            if not temperature and field != "wind_speed":
+                raise HomeAssistantError("请在组合预设结束后再调整档位")
+            preset = await self._read_countdown_preset_locked(client)
+            if preset == MEN_QUICK_WASH_PRESET:
+                current = self._state
+                if (
+                    current is None or not current.on_seat or not current.automatic_care
+                    or current.care_work_state != state.care_work_state
+                ):
+                    raise HomeAssistantError("清洗阶段或着座状态已变化，请重新调整")
+                if field not in MEN_QUICK_WASH_FIELDS.get(state.work_state, ()):
+                    raise HomeAssistantError("男士快洗仅在臀洗阶段可调水温，暖风阶段可调风温或风速")
+                await self._write_control_locked(
+                    client, build_men_quick_wash_frame, FUNC_PARA_SETTING, state, **{field: level}
+                )
+                return
+            if preset != (0, 0) or not temperature:
+                raise HomeAssistantError("请在组合预设结束后再调整档位")
+        if temperature:
+            await self._write_control_locked(
+                client, build_settings_frame, FUNC_PARA_SETTING, state, **{field: level}
+            )
+            return
         allowed_states = {
             "nozzle_pos": (CARE_IDLE, CARE_REAR_WASH),
             "water_pressure": (CARE_IDLE, CARE_REAR_WASH),
@@ -578,6 +607,18 @@ class JomooBleClient:
         if state.work_state not in allowed_states[field]:
             raise HomeAssistantError("当前工作模式不适用此档位，请在待机或对应模式下调整")
         await self._write_control_locked(client, build_care_parameter, state, field, level)
+
+    async def _read_countdown_preset_locked(self, client: BleakClient) -> tuple[int, int]:
+        self._countdown_preset = None
+        self._countdown_report.clear()
+        await self._write_locked(client, COMMANDS["query_countdown"])
+        try:
+            await asyncio.wait_for(self._countdown_report.wait(), STATE_TIMEOUT)
+        except asyncio.TimeoutError as err:
+            raise HomeAssistantError("未收到组合预设回报，档位未调整") from err
+        if self._client is not client or not client.is_connected or self._countdown_preset is None:
+            raise HomeAssistantError("无法确认当前组合预设，档位未调整")
+        return self._countdown_preset
 
     async def _connected_client(self) -> BleakClient:
         if not self.connected:
@@ -682,6 +723,7 @@ class JomooBleClient:
         self._basic_settings_report.set()
         self._brush_foam_report.set()
         self._occupancy_report.set()
+        self._countdown_report.set()
 
     async def _wait_for_reports(self, settings: bool, occupancy: bool) -> None:
         if not settings:
@@ -982,6 +1024,10 @@ class JomooBleClient:
         LOGGER.debug("%s 收到上报 %s", self.address, raw.hex())
         state = parse_frame(raw)
         if state is None:
+            return
+        if state.custom_preset_id is not None:
+            self._countdown_preset = state.custom_preset_id
+            self._countdown_report.set()
             return
         LOGGER.debug(
             "%s 解析: work=%s fault=%02X %02X %02X",

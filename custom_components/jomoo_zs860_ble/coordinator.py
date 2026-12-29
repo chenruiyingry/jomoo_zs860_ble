@@ -194,7 +194,10 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
             await self.async_set_care_parameter(frame_field, level)
             return
 
-        await self.client.async_send_settings(FUNC_PARA_SETTING, **{frame_field: level})
+        if frame_field in ("water_temp", "air_temp"):
+            await self.client.async_set_care_parameter(frame_field, level)
+        else:
+            await self.client.async_send_settings(FUNC_PARA_SETTING, **{frame_field: level})
         self.optimistic[frame_field] = level
         self.async_update_listeners()
         self.hass.async_create_task(self.async_refresh_state())
