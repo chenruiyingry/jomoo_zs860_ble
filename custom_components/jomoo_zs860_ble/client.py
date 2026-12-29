@@ -140,6 +140,8 @@ class JomooBleClient:
         self._occupancy_report = asyncio.Event()
         self._countdown_report = asyncio.Event()
         self._countdown_preset: tuple[int, int] | None = None
+        self._preset_probe_task: asyncio.Task | None = None
+        self._next_preset_probe = 0.0
         self._idle_unsub: Callable[[], None] | None = None
         self._schedule_unsub: Callable[[], None] | None = None
         self._reconnect_task: asyncio.Task | None = None
@@ -271,7 +273,11 @@ class JomooBleClient:
 
                 # 连接成功
                 if self._state is not None:
-                    self._state = replace(self._state, automatic_mode=None, care_work_state=None)
+                    self._state = replace(
+                        self._state, automatic_mode=None, care_work_state=None,
+                        automatic_care=None, custom_preset_id=None,
+                    )
+                self._next_preset_probe = 0.0
                 self._client = client
                 self._notify_connectivity(True)
                 self._schedule_idle_disconnect()
@@ -545,6 +551,10 @@ class JomooBleClient:
         if not state.on_seat:
             raise HomeAssistantError("马桶未报告着座，未启动清洗或暖风")
         if self._state is None or self._state.care_mode_is_on(action) is not True:
+            # A newly started cycle must be identified by its own C2 report.
+            if self._state is not None:
+                self._state = replace(self._state, custom_preset_id=None)
+                self._next_preset_probe = 0.0
             await self._write_control_locked(client, build_personal_care, action, state)
 
     async def async_set_care_movement(self, movement: str, enabled: bool) -> None:
@@ -619,6 +629,21 @@ class JomooBleClient:
         if self._client is not client or not client.is_connected or self._countdown_preset is None:
             raise HomeAssistantError("无法确认当前组合预设，档位未调整")
         return self._countdown_preset
+
+    async def _probe_preset(self, client: BleakClient) -> None:
+        try:
+            async with self._lock:
+                state = self._state
+                if (
+                    self._client is client and self.connected
+                    and state is not None and state.automatic_care
+                    and state.custom_preset_id is None
+                ):
+                    await self._read_countdown_preset_locked(client)
+        except HomeAssistantError as err:
+            LOGGER.debug("读取运行中的组合预设失败: %s", err)
+        finally:
+            self._preset_probe_task = None
 
     async def _connected_client(self) -> BleakClient:
         if not self.connected:
@@ -882,6 +907,8 @@ class JomooBleClient:
         if self._schedule_unsub is not None:
             self._schedule_unsub()
             self._schedule_unsub = None
+        if self._preset_probe_task is not None:
+            self._preset_probe_task.cancel()
         if self._reconnect_task is not None:
             self._reconnect_task.cancel()
             self._reconnect_task = None
@@ -1028,6 +1055,10 @@ class JomooBleClient:
         if state.custom_preset_id is not None:
             self._countdown_preset = state.custom_preset_id
             self._countdown_report.set()
+            if self._state is not None and self._state.automatic_care:
+                self._state = replace(self._state, custom_preset_id=state.custom_preset_id)
+                if self.on_state is not None:
+                    self.on_state(self._state)
             return
         LOGGER.debug(
             "%s 解析: work=%s fault=%02X %02X %02X",
@@ -1061,6 +1092,18 @@ class JomooBleClient:
                 self._brush_foam_report.set()
         elif state.frame_cmd == 233 and len(raw) >= 13:
             self._occupancy_report.set()
+            if not state.automatic_care:
+                self._next_preset_probe = 0.0
+            elif (
+                self.on_state is not None and self.connected and self._client is not None
+                and self._state.custom_preset_id is None and self._preset_probe_task is None
+                and time.monotonic() >= self._next_preset_probe
+            ):
+                self._next_preset_probe = time.monotonic() + 6
+                self._preset_probe_task = self.entry.async_create_background_task(
+                    self.hass, self._probe_preset(self._client),
+                    f"JOMOO countdown {self.address}", eager_start=False,
+                )
         if self.on_state is not None:
             self.on_state(self._state)
 
@@ -1084,6 +1127,7 @@ class JomooBleClient:
         if cmd == 233 and new.automatic_care is not None:
             if not new.automatic_care:
                 merged.automatic_mode = "未运行"
+                merged.custom_preset_id = None
             elif new.work_state == CARE_REAR_WASH:
                 merged.automatic_mode = "自动臀洗"
             elif new.work_state == CARE_FRONT_WASH:

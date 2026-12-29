@@ -33,7 +33,7 @@ SENSORS: tuple[SensorDesc, ...] = (
     SensorDesc(key="work_state", name="工作状态", icon="mdi:toilet",
                attr="work_text", options=WORK_STATE_OPTIONS),
     SensorDesc(key="automatic_mode", name="自动清洗模式", icon="mdi:toilet",
-               attr="automatic_mode", options=("未运行", "自动臀洗", "自动妇洗")),
+               attr="reported_automatic_mode", options=("未运行", "自动臀洗", "自动妇洗", "男士快洗")),
     SensorDesc(key="seat_temp", name="座温", icon="mdi:seat",
                attr="seat_temp_text", options=SEAT_TEMP_OPTIONS),
     SensorDesc(key="water_temp", name="水温", icon="mdi:water-thermometer",

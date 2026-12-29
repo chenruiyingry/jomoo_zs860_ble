@@ -441,6 +441,7 @@ class Tests(IsolatedAsyncioTestCase):
                 self.c._state = None
                 self.writes.clear()
                 self.c._handle_notify(None, bytearray(report(0xe9, 0x80, 0, 0, wash, 8, 0)))
+                self.c._handle_notify(None, bytearray(report(0xc2, 0, 0, 30, 0, 0)))
                 drying = report(0xe9, 0x80, 0, 0, 16, 8, 0)
                 self.c._handle_notify(None, bytearray(drying))
                 self.assertTrue(self.c.state.care_mode_is_on(mode))
@@ -461,6 +462,48 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.c.state.care_mode_is_on("auto_rear_wash"))
         self.assertIsNone(self.c.state.care_mode_is_on("auto_front_wash"))
         self.assertEqual(self.writes, [QUERY])
+
+    async def test_c2_identifies_men_quick_wash_without_lighting_native_switch(self):
+        published = []
+        self.c.on_state = published.append
+        wash = report(0xe9, 0x80, 0, 0, 0x20, 8, 0)
+        dry = report(0xe9, 0x80, 0, 0, 0x10, 8, 0)
+        preset = report(0xc2, 0, 0, 30, 0, 0x14)
+        self.responses = [(preset,)]
+        self.c._handle_notify(None, bytearray(wash))
+        self.assertIsNone(self.c.state.care_mode_is_on("auto_rear_wash"))
+        await asyncio.wait_for(self.c._preset_probe_task, 1)
+        self.assertEqual(self.writes, [COUNTDOWN_QUERY])
+        for status, label in (
+            (wash, "男士快洗 · 臀洗"),
+            (dry, "男士快洗 · 暖风"),
+        ):
+            self.c._handle_notify(None, bytearray(status))
+            self.assertEqual(published[-1].work_text, label)
+            self.assertEqual(published[-1].reported_automatic_mode, "男士快洗")
+            self.assertFalse(published[-1].care_mode_is_on("auto_rear_wash"))
+            self.assertIn(label, p.WORK_STATE_OPTIONS)
+
+        self.c._handle_notify(None, bytearray(E9_SEATED))
+        self.c._handle_notify(None, bytearray(preset))  # Late response from the ended cycle.
+        self.assertEqual(published[-1].work_text, "待机")
+        self.assertIsNone(published[-1].custom_preset_id)
+
+        self.responses = [(report(0xc2, 0, 0, 30, 0, 0),)]
+        self.c._handle_notify(None, bytearray(wash))
+        await asyncio.wait_for(self.c._preset_probe_task, 1)
+        self.assertTrue(published[-1].care_mode_is_on("auto_rear_wash"))
+        self.assertEqual(published[-1].reported_automatic_mode, "自动臀洗")
+
+    async def test_c2_identifies_men_quick_wash_when_first_report_is_drying(self):
+        published = []
+        self.c.on_state = published.append
+        dry = report(0xe9, 0x80, 0, 0, 0x10, 8, 0)
+        self.responses = [(report(0xc2, 0, 0, 30, 0, 0x14),)]
+        self.c._handle_notify(None, bytearray(dry))
+        await asyncio.wait_for(self.c._preset_probe_task, 1)
+        self.assertEqual(published[-1].work_text, "男士快洗 · 暖风")
+        self.assertFalse(published[-1].care_mode_is_on("auto_rear_wash"))
 
     async def test_wait_for_fresh_connectable_advertisement(self):
         peer=object()

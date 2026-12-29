@@ -293,7 +293,11 @@ WORK_STATE_TEXT = {
     4: "妇洗中",
     5: "助便洗中",
 }
-WORK_STATE_OPTIONS = [*WORK_STATE_TEXT.values(), "其他"]
+MEN_QUICK_WASH_STAGES = {
+    CARE_REAR_WASH: "男士快洗 · 臀洗",
+    CARE_WARM_AIR: "男士快洗 · 暖风",
+}
+WORK_STATE_OPTIONS = [*WORK_STATE_TEXT.values(), *MEN_QUICK_WASH_STAGES.values(), "其他"]
 
 
 @dataclass
@@ -355,13 +359,26 @@ class ToiletState:
     def care_mode_is_on(self, mode: str) -> bool | None:
         if self.care_work_state is None:
             return None
+        if not self.automatic_care:
+            return CARE_MODE_BY_STATE.get(self.care_work_state) == mode
+        if self.custom_preset_id == MEN_QUICK_WASH_PRESET:
+            return mode == "men_quick_wash"
+        if mode not in AUTOMATIC_CARE_MODES.values():
+            return False
+        if self.custom_preset_id is None:
+            return None
+        if self.custom_preset_id != (0, 0):
+            return False
+        active = AUTOMATIC_CARE_MODES.get(self.automatic_mode)
+        return active == mode if active is not None else None
+
+    @property
+    def reported_automatic_mode(self) -> str | None:
         if self.automatic_care:
-            active = AUTOMATIC_CARE_MODES.get(self.automatic_mode)
-            if active is None and mode in AUTOMATIC_CARE_MODES.values():
-                return None
-        else:
-            active = CARE_MODE_BY_STATE.get(self.care_work_state)
-        return active == mode
+            if self.custom_preset_id == MEN_QUICK_WASH_PRESET:
+                return "男士快洗"
+            return self.automatic_mode if self.custom_preset_id == (0, 0) else None
+        return self.automatic_mode
 
     @property
     def flushing(self) -> bool:
@@ -369,6 +386,10 @@ class ToiletState:
 
     @property
     def work_text(self) -> str:
+        if self.automatic_care and self.custom_preset_id == MEN_QUICK_WASH_PRESET:
+            stage = MEN_QUICK_WASH_STAGES.get(self.care_work_state)
+            if stage is not None:
+                return stage
         return WORK_STATE_TEXT.get(self.work_state, "其他")
 
     @property
