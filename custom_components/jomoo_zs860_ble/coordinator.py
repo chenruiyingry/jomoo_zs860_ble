@@ -199,7 +199,7 @@ class JomooCoordinator(DataUpdateCoordinator[ToiletState]):
             await self.client.async_send_settings(2, toggle=("auto_temp", value))
         elif switch_field == "auto_deodorization":
             # 铂金除臭：开关共用功能码 18。
-            await self.client.async_send_settings(18)
+            await self.client.async_send_settings(18, toggle=("deodorization", value))
         else:
             await self.client.async_send_settings(FUNC_PARA_SETTING, **{switch_field: value})
         self.optimistic[optimistic_key] = value

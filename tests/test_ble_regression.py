@@ -60,7 +60,8 @@ class Tests(IsolatedAsyncioTestCase):
             return task
         self.c=ble.JomooBleClient(SimpleNamespace(), "AA:BB:CC:DD:EE:FF",
                                  entry=SimpleNamespace(async_create_background_task=background))
-        self.c.async_query_state=functools.partial(self.c.async_query_state, timeout=.015)
+        self.c._query_locked = functools.partial(self.c._query_locked, timeout=.015)
+        self.c.async_query_state = functools.partial(self.c.async_query_state, timeout=.015)
         self.writes=[]
         self.responses=[]
         self.c._client=SimpleNamespace(is_connected=True, write_gatt_char=self.write)
@@ -124,6 +125,48 @@ class Tests(IsolatedAsyncioTestCase):
         await self.c.async_send_settings(2,toggle=("auto_temp",False))
         await self.c.async_send_settings(2,toggle=("auto_temp",False))
         self.assertEqual([frame[5] for frame in self.writes],[0xe2,2,0xe2])
+    async def test_settings_read_write_serializes_other_commands(self):
+        query_written = asyncio.Event()
+        finish_query = asyncio.Event()
+        raw_frame = p.COMMANDS["stop"]
+
+        async def delayed_write(uuid, frame, *, response):
+            if frame == QUERY:
+                query_written.set()
+                await finish_query.wait()
+            await self.write(uuid, frame, response=response)
+
+        self.c._client.write_gatt_char = delayed_write
+        self.responses = [(E2, FA_ON)]
+        setting = asyncio.create_task(self.c.async_send_settings(25, seat_temp=3))
+        await asyncio.wait_for(query_written.wait(), 1)
+        other = asyncio.create_task(self.c.async_send(raw_frame))
+        await asyncio.sleep(0)
+        self.assertFalse(other.done())
+        finish_query.set()
+        await asyncio.wait_for(asyncio.gather(setting, other), 1)
+        self.assertEqual([frame[5] for frame in self.writes], [0xe2, 25, raw_frame[5]])
+
+    async def test_deodorization_toggles_only_when_fa_differs(self):
+        deodorization_on = report(0xfa, 0x4a, 0xb2, 0xd3, 0x24, 0x43, 8, 0, 0x35)
+        self.responses = [(E2, FA_ON), (E2, deodorization_on),
+                          (E2, deodorization_on), (E2, FA_ON)]
+        for enabled in (True, True, False, False):
+            await self.c.async_send_settings(18, toggle=("deodorization", enabled))
+        self.assertEqual([frame[5] for frame in self.writes], [0xe2, 18, 0xe2, 0xe2, 18, 0xe2])
+
+    async def test_missing_advertisement_includes_ha_diagnostics(self):
+        self.c._client = None
+        intent = SimpleNamespace(CONNECTION=object())
+        diagnostics = lambda hass, address, purpose: "proxy unavailable"
+        with (
+            patch.object(ble, "BluetoothReachabilityIntent", intent),
+            patch.object(ble, "async_address_reachability_diagnostics", diagnostics),
+            patch.object(self.c, "_wait_for_advertisement", AsyncMock(return_value=[])),
+        ):
+            with self.assertRaisesRegex(HomeAssistantError, "HA 蓝牙诊断：proxy unavailable"):
+                await self.c.async_connect()
+
     async def test_stop_without_settings(self):
         await self.c.async_send_settings(p.FUNC_STOP)
         self.assertEqual(self.writes,[p.COMMANDS["stop"]])

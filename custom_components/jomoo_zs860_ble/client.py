@@ -33,6 +33,15 @@ except ImportError:  # pragma: no cover - older Home Assistant
     BluetoothCallbackMatcher = None
     async_process_advertisements = None
 
+try:
+    from homeassistant.components.bluetooth import (
+        BluetoothReachabilityIntent,
+        async_address_reachability_diagnostics,
+    )
+except ImportError:  # pragma: no cover - older Home Assistant versions
+    BluetoothReachabilityIntent = None
+    async_address_reachability_diagnostics = None
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -120,7 +129,6 @@ class JomooBleClient:
         self._parameter_report = asyncio.Event()
         self._basic_settings_report = asyncio.Event()
         self._settings_seen: set[int] = set()
-        self._settings_lock = asyncio.Lock()
         self._occupancy_report = asyncio.Event()
         self._idle_unsub: Callable[[], None] | None = None
         self._schedule_unsub: Callable[[], None] | None = None
@@ -148,6 +156,30 @@ class JomooBleClient:
     def connected(self) -> bool:
         return self._client is not None and self._client.is_connected
 
+    def _reachability_diagnostics(self) -> str | None:
+        """返回 HA 对目标地址的蓝牙可达性诊断，旧版 HA 则跳过."""
+        if (
+            BluetoothReachabilityIntent is None
+            or async_address_reachability_diagnostics is None
+        ):
+            return None
+        try:
+            return async_address_reachability_diagnostics(
+                self.hass,
+                self.address,
+                BluetoothReachabilityIntent.CONNECTION,
+            )
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("读取 %s 蓝牙可达性诊断失败: %s", self.address, err)
+            return None
+
+    def _diagnostics_text(self) -> str:
+        """把 HA 可达性诊断拼接到用户可见的连接错误中."""
+        diagnostics = self._reachability_diagnostics()
+        if not diagnostics:
+            return ""
+        return f"；HA 蓝牙诊断：{diagnostics}"
+
     async def async_connect(self) -> None:
         """Serialize user, startup and scheduled connection attempts."""
         async with self._connect_lock:
@@ -173,6 +205,7 @@ class JomooBleClient:
         if not candidates:
             raise HomeAssistantError(
                 f"蓝牙范围内未找到 {self.address}，请确认 HA 蓝牙适配器或蓝牙代理可连接"
+                f"{self._diagnostics_text()}"
             )
 
         started = time.monotonic()
@@ -276,7 +309,7 @@ class JomooBleClient:
         )
         LOGGER.debug("连接 %s 失败详情: %r", self.address, last_err)
         raise HomeAssistantError(
-            f"连接马桶失败（{err_name}: {detail}；广播 {src_text}）"
+            f"连接马桶失败（{err_name}: {detail}；广播 {src_text}{self._diagnostics_text()}）"
         ) from last_err
 
     @callback
@@ -444,37 +477,35 @@ class JomooBleClient:
         **changes: int | bool,
     ) -> None:
         """Read and preserve the other settings before writing a full frame."""
-        if function == FUNC_STOP:
-            # Stopping must remain available even when no settings report arrives.
-            state = self._state
-            frame = (
-                build_settings_frame(function, state)
-                if state is not None and self._settings_seen == {226, 250}
-                else COMMANDS["stop"]
-            )
-            await self.async_send(frame)
-            return
+        async with self._lock:
+            if function == FUNC_STOP:
+                # Stop can use cached settings or the bare command.
+                state = self._state
+                frame = (
+                    build_settings_frame(function, state)
+                    if state is not None and self._settings_seen == {226, 250}
+                    else COMMANDS["stop"]
+                )
+                await self._write_locked(await self._connected_client(), frame)
+                return
 
-        async with self._settings_lock:
-            state = await self.async_query_state(settings=True)
+            client = await self._connected_client()
+            state = await self._query_locked(client, settings=True)
             if state is None:
                 raise HomeAssistantError("未收到马桶完整档位和开关状态，为避免覆盖原设置，未下发")
             if toggle is not None and getattr(state, toggle[0]) == toggle[1]:
                 return
-            await self.async_send(
-                build_settings_frame(function, state, **changes),
-                settings_client=self._client,
-            )
+            await self._write_locked(client, build_settings_frame(function, state, **changes))
 
     async def async_start_personal_care(self, action: str) -> None:
-        async with self._settings_lock:
+        async with self._lock:
             await self._start_personal_care(action)
 
     async def _start_personal_care(self, action: str) -> None:
         """确认本次连接上报了档位和着座状态后，才启动清洗或暖风。"""
-        state = await self.async_query_state(personal_care=True)
-        client = self._client
-        if state is None or not state.valid or client is None:
+        client = await self._connected_client()
+        state = await self._query_locked(client, personal_care=True)
+        if state is None or not state.valid:
             raise HomeAssistantError("未收到马桶的最新着座和档位状态，未启动")
         if not state.on_seat:
             raise HomeAssistantError("马桶未报告着座，未启动清洗或暖风")
@@ -486,18 +517,16 @@ class JomooBleClient:
             state.automatic_care or state.work_state != CARE_WARM_AIR
         ):
             raise HomeAssistantError("请先启动独立暖风，再使用暖风移动")
-        await self.async_send(
-            build_personal_care(action, state), seated_client=client,
-            expected_work_state=state.work_state if action in ("wash_move", "warm_air_move") else None,
-        )
+        await self._write_locked(client, build_personal_care(action, state))
 
     async def async_set_care_parameter(self, field: str, level: int) -> None:
-        async with self._settings_lock:
+        async with self._lock:
             await self._set_care_parameter(field, level)
 
     async def _set_care_parameter(self, field: str, level: int) -> None:
         """Update one setting using newly reported settings and operating mode."""
-        state = await self.async_query_state(personal_care=True)
+        client = await self._connected_client()
+        state = await self._query_locked(client, personal_care=True)
         if state is None or not state.valid:
             raise HomeAssistantError("未收到马桶的最新档位和工作状态，未调整")
         if state.automatic_care:
@@ -511,45 +540,29 @@ class JomooBleClient:
         }
         if state.work_state not in allowed_states[field]:
             raise HomeAssistantError("当前工作模式不适用此档位，请在待机或对应模式下调整")
-        await self.async_send(
-            build_care_parameter(state, field, level), settings_client=self._client
-        )
+        await self._write_locked(client, build_care_parameter(state, field, level))
 
-    async def async_send(
-        self, frame: bytes, *, seated_client: BleakClient | None = None,
-        expected_work_state: int | None = None,
-        settings_client: BleakClient | None = None,
-    ) -> None:
+    async def _connected_client(self) -> BleakClient:
+        if not self.connected:
+            await self.async_connect()
+        assert self._client is not None
+        return self._client
+
+    async def async_send(self, frame: bytes) -> None:
         """下发一帧指令（写 FFE1，不需要响应）。"""
         async with self._lock:
-            if settings_client is not None and (
-                self._client is not settings_client or not self.connected
-            ):
-                raise HomeAssistantError("读取参数后蓝牙连接已断开，指令未发送")
-            if seated_client is not None and (
-                self._client is not seated_client
-                or not self.connected
-                or self._state is None
-                or not self._state.on_seat
-            ):
-                raise HomeAssistantError("着座状态或蓝牙连接已变化，未启动清洗或暖风")
-            if expected_work_state is not None and (
-                self._state is None
-                or self._state.automatic_care
-                or self._state.work_state != expected_work_state
-            ):
-                raise HomeAssistantError("马桶工作模式已变化，未执行移动指令")
-            if not self.connected:
-                await self.async_connect()
-            assert self._client is not None
-            try:
-                await self._client.write_gatt_char(
-                    CHARACTERISTIC_UUID, frame, response=False
-                )
-            except BleakError as err:
+            await self._write_locked(await self._connected_client(), frame)
+
+    async def _write_locked(self, client: BleakClient, frame: bytes) -> None:
+        if self._client is not client or not client.is_connected:
+            raise HomeAssistantError("蓝牙连接已断开，指令未发送")
+        try:
+            await client.write_gatt_char(CHARACTERISTIC_UUID, frame, response=False)
+        except BleakError as err:
+            if self._client is client:
                 await self._drop_connection()
-                raise HomeAssistantError(f"指令下发失败: {err}") from err
-            self._schedule_idle_disconnect()
+            raise HomeAssistantError(f"指令下发失败: {err}") from err
+        self._schedule_idle_disconnect()
 
     async def async_query_state(
         self, timeout: float = STATE_TIMEOUT, *,
@@ -557,40 +570,45 @@ class JomooBleClient:
     ) -> ToiletState | None:
         """Read reports from one attempt on the same BLE connection."""
         async with self._lock:
-            if not self.connected:
-                await self.async_connect()
-            client = self._client
-            assert client is not None
-            needs_settings = settings or personal_care
-            for _ in range(2):
-                if self._client is not client or not client.is_connected:
-                    raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
-                self._state_event.clear()
-                if needs_settings:
-                    self._parameter_report.clear()
-                    self._basic_settings_report.clear()
-                if personal_care:
-                    self._occupancy_report.clear()
-                try:
-                    await client.write_gatt_char(
-                        CHARACTERISTIC_UUID, COMMANDS["query_state"], response=False
-                    )
-                except BleakError as err:
-                    if self._client is client:
-                        await self._drop_connection()
-                    raise HomeAssistantError(f"状态查询失败: {err}") from err
-                self._schedule_idle_disconnect()
-                try:
-                    await asyncio.wait_for(
-                        self._wait_for_reports(needs_settings, personal_care), timeout
-                    )
-                except asyncio.TimeoutError:
-                    continue
-                if self._client is not client or not client.is_connected:
-                    raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
-                return self._state
-            LOGGER.debug("等待 %s 状态上报超时", self.address)
-            return None
+            return await self._query_locked(
+                await self._connected_client(), timeout=timeout,
+                personal_care=personal_care, settings=settings,
+            )
+
+    async def _query_locked(
+        self, client: BleakClient, timeout: float = STATE_TIMEOUT, *,
+        personal_care: bool = False, settings: bool = False,
+    ) -> ToiletState | None:
+        needs_settings = settings or personal_care
+        for _ in range(2):
+            if self._client is not client or not client.is_connected:
+                raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
+            self._state_event.clear()
+            if needs_settings:
+                self._parameter_report.clear()
+                self._basic_settings_report.clear()
+            if personal_care:
+                self._occupancy_report.clear()
+            try:
+                await client.write_gatt_char(
+                    CHARACTERISTIC_UUID, COMMANDS["query_state"], response=False
+                )
+            except BleakError as err:
+                if self._client is client:
+                    await self._drop_connection()
+                raise HomeAssistantError(f"状态查询失败: {err}") from err
+            self._schedule_idle_disconnect()
+            try:
+                await asyncio.wait_for(
+                    self._wait_for_reports(needs_settings, personal_care), timeout
+                )
+            except asyncio.TimeoutError:
+                continue
+            if self._client is not client or not client.is_connected:
+                raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
+            return self._state
+        LOGGER.debug("等待 %s 状态上报超时", self.address)
+        return None
 
     def _wake_pending_query(self) -> None:
         """Unblock a reader so it can reject a disconnected session."""
