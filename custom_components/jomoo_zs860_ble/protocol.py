@@ -130,24 +130,29 @@ def build_toilet_function(
       byte[12..15]= 清洗/烘干时长（小端序，一般动作默认为 0）
       byte[16]= cleanModeId | userId<<4
     """
-    b6 = (
-        (water_temp & 0x7) << 4
-        | (auto_cover & 1) << 3
-        | (gesture & 1) << 2
-        | (auto_flush & 1) << 1
-        | (night_light & 1)
-    ) & 0xFF
-    if woman_mode:
-        pos = woman_nozzle_pos & 0x7
-        pressure = woman_pressure & 0x7
-    else:
-        pos = nozzle_pos & 0x7
-        pressure = water_pressure & 0x7
-    b7 = ((smart_power & 1) << 7 | (pos & 0x7) << 4 | (seat_temp & 0xF)) & 0xFF
-    b8 = ((light_sensor & 1) << 7 | (pressure & 0x7) << 4 | (air_temp & 0x7)) & 0xFF
-    b9 = ((wide_wash_level & 0xF) << 4) & 0xFF
+    position = woman_nozzle_pos if woman_mode else nozzle_pos
+    pressure = woman_pressure if woman_mode else water_pressure
+    fields = (
+        ("water_temp", water_temp, 7), ("seat_temp", seat_temp, 7),
+        ("air_temp", air_temp, 7), ("wind_speed", wind_speed, 7),
+        ("nozzle_position", position, 7), ("water_pressure", pressure, 7),
+        ("wide_wash_level", wide_wash_level, 7),
+        ("auto_cover", auto_cover, 1), ("auto_flush", auto_flush, 1),
+        ("night_light", night_light, 1), ("gesture", gesture, 1),
+        ("smart_power", smart_power, 1), ("light_sensor", light_sensor, 1),
+    )
+    for field, value, maximum in fields:
+        if value is None:
+            raise ValueError(f"Missing setting: {field}")
+        if not isinstance(value, int) or not 0 <= value <= maximum:
+            raise ValueError(f"Out-of-range setting: {field}={value}")
+
+    b6 = water_temp << 4 | auto_cover << 3 | gesture << 2 | auto_flush << 1 | night_light
+    b7 = smart_power << 7 | position << 4 | seat_temp
+    b8 = light_sensor << 7 | pressure << 4 | air_temp
+    b9 = wide_wash_level << 4
     b10 = 0
-    b11 = ((wind_speed & 0x7) << 4) | int(custom_preset)
+    b11 = wind_speed << 4 | int(custom_preset)
     b16 = (clean_mode_id & 0xF) | ((user_id & 0xF) << 4)
     duration = wash_seconds.to_bytes(2, "little") + dry_seconds.to_bytes(2, "little")
     return _build_cmd(cmd, b6, b7, b8, b9, b10, b11, *duration, b16)
@@ -299,21 +304,21 @@ class ToiletState:
     ring_running: bool = False
     flushing_large: bool = False
     flushing_small: bool = False
-    seat_temp: int = 0
-    water_temp: int = 0
-    air_temp: int = 0
-    wind_speed: int = 1
-    nozzle_pos: int = 1
-    water_pressure: int = 1
-    woman_nozzle_pos: int = 1
-    woman_pressure: int = 1
-    wide_wash_level: int = 1
-    gesture: bool = False
-    night_light: bool = False
-    light_sensor: bool = False
-    auto_flush: bool = False
-    auto_cover: bool = False
-    smart_power: bool = False
+    seat_temp: int | None = None
+    water_temp: int | None = None
+    air_temp: int | None = None
+    wind_speed: int | None = None
+    nozzle_pos: int | None = None
+    water_pressure: int | None = None
+    woman_nozzle_pos: int | None = None
+    woman_pressure: int | None = None
+    wide_wash_level: int | None = None
+    gesture: bool | None = None
+    night_light: bool | None = None
+    light_sensor: bool | None = None
+    auto_flush: bool | None = None
+    auto_cover: bool | None = None
+    smart_power: bool | None = None
     foot_sensor: bool = False
     auto_temp: bool = False
     auto_small_flush: bool = False
@@ -412,7 +417,7 @@ FRAME_FIELDS: dict[str, tuple[int, ...]] = {
 }
 
 
-def _reported_settings(state: ToiletState) -> dict[str, int]:
+def _reported_settings(state: ToiletState) -> dict[str, int | None]:
     return {
         "water_temp": state.water_temp,
         "seat_temp": state.seat_temp,
@@ -537,7 +542,7 @@ def _parse_fa(state: ToiletState, a: bytes) -> None:
     state.pre_wetting = _bit(b12, 5)
 
     b13 = a[13]
-    state.wide_wash_level = max(1, b13 & 0x07)
+    state.wide_wash_level = b13 & 0x07
     state.foot_sensor = _bit(b13, 5)
     state.auto_small_flush = _bit(b13, 4)
 
@@ -552,7 +557,7 @@ def _parse_e2(state: ToiletState, a: bytes) -> None:
     state.gesture = _bit(b6, 2)
 
     b7 = a[7]
-    state.seat_temp = b7 & 0x0F
+    state.seat_temp = b7 & 0x07
 
     b8 = a[8]
     state.light_sensor = _bit(b8, 7)

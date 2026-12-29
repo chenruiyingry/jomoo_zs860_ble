@@ -115,6 +115,53 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(changed[5],25)
         self.assertEqual(changed[6]&3,3)
         self.assertEqual(changed[8]&0x80,0x80)
+    async def test_write_preserves_reported_zero_in_either_order(self):
+        e2 = report(0xe2, 0x4f, 0x32, 0xd3, 0x24, 9)
+        fa = report(0xfa, 0, 0, 0, 0, 0, 0, 0, 0)
+        for reports in ((e2, fa), (fa, e2)):
+            self.responses = [reports]
+            await self.c.async_send_settings(25, water_temp=1)
+            self.assertEqual(self.writes[-1][6:12], bytes([0x15, 0, 0, 0, 0, 0]))
+
+    async def test_full_write_does_not_fill_missing_fields_from_cache(self):
+        for raw in (E2, FA_ON):
+            self.c._handle_notify(None, bytearray(raw))
+        self.assertEqual(self.c.state.wind_speed, 4)
+
+        parse = p.parse_frame
+        def incomplete_fa(raw):
+            state = parse(raw)
+            if state is not None and state.frame_cmd == 250:
+                state.wind_speed = None
+            return state
+
+        self.responses = [(E2, FA_ON)]
+        with patch.object(ble, "parse_frame", incomplete_fa):
+            with self.assertRaisesRegex(HomeAssistantError, "Missing setting: wind_speed"):
+                await self.c.async_send_settings(25, seat_temp=3)
+        self.assertEqual(self.writes, [QUERY])
+        self.assertEqual(self.c.state.wind_speed, 4)
+
+    async def test_out_of_range_womens_nozzle_is_not_masked_by_later_e2(self):
+        invalid_fa = report(0xfa, 0x4a, 0xb2, 0xd3, 0x2c, 0x42, 0, 0, 0x35)
+        self.responses = [(invalid_fa, E2, E9_SEATED)]
+        with self.assertRaisesRegex(HomeAssistantError, "Out-of-range setting: nozzle_position"):
+            await self.c.async_start_personal_care("front_wash")
+        self.assertEqual(self.writes, [QUERY])
+
+    async def test_out_of_range_requested_setting_is_not_written(self):
+        self.responses = [(E2, FA_ON)]
+        with self.assertRaisesRegex(HomeAssistantError, "Out-of-range setting: seat_temp"):
+            await self.c.async_send_settings(25, seat_temp=8)
+        self.assertEqual(self.writes, [QUERY])
+
+    async def test_stop_falls_back_if_cached_settings_fail_validation(self):
+        for raw in (E2, FA_ON):
+            self.c._handle_notify(None, bytearray(raw))
+        self.c.state.nozzle_pos = 8
+        await self.c.async_send_settings(p.FUNC_STOP)
+        self.assertEqual(self.writes, [p.COMMANDS["stop"]])
+
     async def test_toggle_idempotent(self):
         self.responses=[(E2,FA_ON),(E2,FA_OFF)]
         await self.c.async_send_settings(2,toggle=("auto_temp",True))

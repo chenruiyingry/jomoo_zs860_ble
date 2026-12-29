@@ -132,6 +132,7 @@ class JomooBleClient:
         self._basic_settings_report = asyncio.Event()
         self._brush_foam_report = asyncio.Event()
         self._settings_seen: set[int] = set()
+        self._query_reports: dict[int, ToiletState] | None = None
         self._occupancy_report = asyncio.Event()
         self._idle_unsub: Callable[[], None] | None = None
         self._schedule_unsub: Callable[[], None] | None = None
@@ -484,11 +485,12 @@ class JomooBleClient:
             if function == FUNC_STOP:
                 # Stop can use cached settings or the bare command.
                 state = self._state
-                frame = (
-                    build_settings_frame(function, state)
-                    if state is not None and self._settings_seen == {226, 250}
-                    else COMMANDS["stop"]
-                )
+                frame = COMMANDS["stop"]
+                if state is not None and self._settings_seen == {226, 250}:
+                    try:
+                        frame = build_settings_frame(function, state)
+                    except ValueError:
+                        LOGGER.debug("缓存参数无法安全编码，使用停止回退帧")
                 await self._write_locked(await self._connected_client(), frame)
                 return
 
@@ -498,7 +500,7 @@ class JomooBleClient:
                 raise HomeAssistantError("未收到马桶完整档位和开关状态，为避免覆盖原设置，未下发")
             if toggle is not None and getattr(state, toggle[0]) == toggle[1]:
                 return
-            await self._write_locked(client, build_settings_frame(function, state, **changes))
+            await self._write_control_locked(client, build_settings_frame, function, state, **changes)
 
     async def async_set_brush_foam_level(self, level: int) -> None:
         """Write the foam setting and confirm it from a fresh E2 report."""
@@ -524,7 +526,7 @@ class JomooBleClient:
             raise HomeAssistantError("未收到马桶的最新着座和档位状态，未启动")
         if not state.on_seat:
             raise HomeAssistantError("马桶未报告着座，未启动清洗或暖风")
-        await self._write_locked(client, build_personal_care(action, state))
+        await self._write_control_locked(client, build_personal_care, action, state)
 
     async def async_set_care_movement(self, movement: str, enabled: bool) -> None:
         """Change movement only within a freshly confirmed active care mode."""
@@ -537,8 +539,8 @@ class JomooBleClient:
             if state.automatic_care or fixed_mode is None:
                 raise HomeAssistantError("请先启动对应的独立清洗或暖风，再切换移动")
             if getattr(state, movement) != enabled:
-                await self._write_locked(
-                    client, build_personal_care(movement if enabled else fixed_mode, state)
+                await self._write_control_locked(
+                    client, build_personal_care, movement if enabled else fixed_mode, state
                 )
 
     async def async_set_care_parameter(self, field: str, level: int) -> None:
@@ -562,7 +564,7 @@ class JomooBleClient:
         }
         if state.work_state not in allowed_states[field]:
             raise HomeAssistantError("当前工作模式不适用此档位，请在待机或对应模式下调整")
-        await self._write_locked(client, build_care_parameter(state, field, level))
+        await self._write_control_locked(client, build_care_parameter, state, field, level)
 
     async def _connected_client(self) -> BleakClient:
         if not self.connected:
@@ -574,6 +576,13 @@ class JomooBleClient:
         """下发一帧指令（写 FFE1，不需要响应）。"""
         async with self._lock:
             await self._write_locked(await self._connected_client(), frame)
+
+    async def _write_control_locked(self, client: BleakClient, builder, *args, **kwargs) -> None:
+        try:
+            frame = builder(*args, **kwargs)
+        except ValueError as err:
+            raise HomeAssistantError(f"马桶参数无法安全回写，指令未发送（{err}）") from err
+        await self._write_locked(client, frame)
 
     async def _write_locked(self, client: BleakClient, frame: bytes) -> None:
         if self._client is not client or not client.is_connected:
@@ -602,39 +611,53 @@ class JomooBleClient:
         personal_care: bool = False, settings: bool = False, brush_foam: bool = False,
     ) -> ToiletState | None:
         needs_settings = settings or personal_care
-        for _ in range(2):
-            if self._client is not client or not client.is_connected:
-                raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
-            self._state_event.clear()
-            if needs_settings:
-                self._parameter_report.clear()
-                self._basic_settings_report.clear()
-            if personal_care:
-                self._occupancy_report.clear()
-            if brush_foam:
-                self._brush_foam_report.clear()
-            try:
-                await client.write_gatt_char(
-                    CHARACTERISTIC_UUID, COMMANDS["query_state"], response=False
-                )
-            except BleakError as err:
-                if self._client is client:
-                    await self._drop_connection()
-                raise HomeAssistantError(f"状态查询失败: {err}") from err
-            self._schedule_idle_disconnect()
-            try:
-                await asyncio.wait_for(
-                    self._brush_foam_report.wait() if brush_foam else
-                    self._wait_for_reports(needs_settings, personal_care),
-                    timeout,
-                )
-            except asyncio.TimeoutError:
-                continue
-            if self._client is not client or not client.is_connected:
-                raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
-            return self._state
-        LOGGER.debug("等待 %s 状态上报超时", self.address)
-        return None
+        try:
+            for _ in range(2):
+                if self._client is not client or not client.is_connected:
+                    raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
+                self._state_event.clear()
+                self._query_reports = {} if needs_settings else None
+                if needs_settings:
+                    self._parameter_report.clear()
+                    self._basic_settings_report.clear()
+                if personal_care:
+                    self._occupancy_report.clear()
+                if brush_foam:
+                    self._brush_foam_report.clear()
+                try:
+                    await client.write_gatt_char(
+                        CHARACTERISTIC_UUID, COMMANDS["query_state"], response=False
+                    )
+                except BleakError as err:
+                    if self._client is client:
+                        await self._drop_connection()
+                    raise HomeAssistantError(f"状态查询失败: {err}") from err
+                self._schedule_idle_disconnect()
+                try:
+                    await asyncio.wait_for(
+                        self._brush_foam_report.wait() if brush_foam else
+                        self._wait_for_reports(needs_settings, personal_care),
+                        timeout,
+                    )
+                except asyncio.TimeoutError:
+                    continue
+                if self._client is not client or not client.is_connected:
+                    raise HomeAssistantError("查询期间蓝牙连接已断开，请重试")
+                if self._query_reports is None:
+                    return self._state
+                reports = self._query_reports
+                # FA owns shared parameter fields; E2 supplies E2-only flags.
+                state = self._merge_state(reports[226], reports[250])
+                if 233 in reports:
+                    state = self._merge_state(state, reports[233])
+                elif self._state is not None:
+                    # Retain the last work-mode context without reusing cached parameters.
+                    state.work_state = self._state.work_state
+                return state
+            LOGGER.debug("等待 %s 状态上报超时", self.address)
+            return None
+        finally:
+            self._query_reports = None
 
     def _wake_pending_query(self) -> None:
         """Unblock a reader so it can reject a disconnected session."""
@@ -960,6 +983,10 @@ class JomooBleClient:
 
         # 状态合并：E2(档位) 与 FA(开关) 互补，合并到同一份状态，
         # 避免后到的帧覆盖掉先到帧里已有的字段。
+        if self._query_reports is not None and (
+            state.frame_cmd in (226, 250) or (state.frame_cmd == 233 and len(raw) >= 13)
+        ):
+            self._query_reports[state.frame_cmd] = state
         self._state = self._merge_state(self._state, state)
         self._state_event.set()
         if state.frame_cmd == 250:
@@ -988,7 +1015,7 @@ class JomooBleClient:
         for field_name, frame_cmds in FRAME_FIELDS.items():
             if cmd in frame_cmds:
                 value = getattr(new, field_name)
-                if field_name != "brush_foam_level" or value is not None:
+                if value is not None:
                     setattr(merged, field_name, value)
         merged.valid = True
         merged.frame_cmd = cmd
