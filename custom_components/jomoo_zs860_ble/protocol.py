@@ -523,7 +523,7 @@ def build_personal_care(action: str, state: ToiletState) -> bytes:
     if action in ("front_wash", "auto_front_wash"):
         params.update(
             woman_mode=True, woman_nozzle_pos=state.woman_nozzle_pos,
-            woman_pressure=state.woman_pressure, wide_wash_level=3,
+            woman_pressure=state.woman_pressure,
         )
     elif action == "wash_move" and state.work_state == CARE_FRONT_WASH:
         params.update(
@@ -557,7 +557,9 @@ def build_care_parameter(state: ToiletState, field: str, level: int) -> bytes:
     """Build a parameter setting frame for a nozzle position, pressure or fan speed."""
     updated = replace(state, **{field: level})
     params = _reported_settings(updated)
-    if field in ("woman_nozzle_pos", "woman_pressure"):
+    if field in ("woman_nozzle_pos", "woman_pressure") or (
+        field == "wide_wash_level" and state.work_state == CARE_FRONT_WASH
+    ):
         params.update(
             woman_mode=True,
             woman_nozzle_pos=updated.woman_nozzle_pos,

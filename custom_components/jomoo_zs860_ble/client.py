@@ -614,11 +614,14 @@ class JomooBleClient:
                 client, build_settings_frame, FUNC_PARA_SETTING, state, **{field: level}
             )
             return
+        if field == "wide_wash_level" and not 1 <= level <= 5:
+            raise HomeAssistantError("清洗幅度仅支持 1 到 5 档")
         allowed_states = {
             "nozzle_pos": (CARE_IDLE, CARE_REAR_WASH),
             "water_pressure": (CARE_IDLE, CARE_REAR_WASH),
             "woman_nozzle_pos": (CARE_IDLE, CARE_FRONT_WASH),
             "woman_pressure": (CARE_IDLE, CARE_FRONT_WASH),
+            "wide_wash_level": (CARE_IDLE, CARE_REAR_WASH, CARE_FRONT_WASH),
             "wind_speed": (CARE_IDLE, CARE_REAR_WASH, CARE_FRONT_WASH, CARE_WARM_AIR),
         }
         if state.work_state not in allowed_states[field]:

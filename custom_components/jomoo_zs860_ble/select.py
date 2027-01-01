@@ -85,6 +85,9 @@ SELECTS: tuple[SelectDesc, ...] = (
     SelectDesc(key="front_water_pressure", name="sel09-妇洗水压", icon="mdi:gauge",
                options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
                attr="woman_pressure", frame_field="woman_pressure", care_parameter=True),
+    SelectDesc(key="wide_wash_level", name="sel11-清洗幅度", icon="mdi:arrow-expand-horizontal",
+               options=CARE_LEVEL_OPTIONS, reverse=CARE_LEVEL_REVERSE, text_map=CARE_LEVEL_TEXT,
+               attr="wide_wash_level", frame_field="wide_wash_level", care_parameter=True),
 )
 
 
